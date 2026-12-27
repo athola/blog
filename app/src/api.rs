@@ -248,7 +248,7 @@ pub async fn increment_views(id: String) -> Result<(), ServerFnError> {
     retry_async("increment_views", RetryConfig::default(), || {
         let id = id.clone();
         async move {
-            db.query("UPDATE type::thing('post', $id) SET total_views = total_views + 1")
+            db.query("UPDATE type::record('post', $id) SET total_views = total_views + 1")
                 .bind(("id", id))
                 .await
         }
