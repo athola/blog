@@ -89,6 +89,10 @@ impl TestServer {
         );
         wait_until_ok(&client, &format!("{database_url}/health"), &mut database).await;
 
+        // Leptos panics on the first page if hashing is on and this file is missing.
+        let has_hash_file = Path::new(env!("CARGO_BIN_EXE_server"))
+            .with_file_name("hash.txt")
+            .exists();
         let server_addr = format!("127.0.0.1:{}", free_port());
         let url = format!("http://{server_addr}");
         let mut server = Process(
@@ -96,6 +100,7 @@ impl TestServer {
                 .current_dir(workspace_root())
                 .env("LEPTOS_SITE_ADDR", &server_addr)
                 .env("LEPTOS_OUTPUT_NAME", "blog")
+                .env("LEPTOS_HASH_FILES", has_hash_file.to_string())
                 .env("RUST_ENV", "development")
                 .env("SURREAL_ADDRESS", &database_url)
                 .env("SURREAL_ROOT_USER", "root")
