@@ -94,7 +94,7 @@ pub fn component() -> impl IntoView {
                 )),
             // Italic display date above title
             time()
-                .attr("datetime", post_data.created_at.clone())
+                .attr("datetime", post_data.created_at.0.clone())
                 .class("font-display italic text-2xl text-ink-3 leading-none mb-4")
                 .child(format!("{} {}", day_line, year_line)),
             // H1
@@ -419,8 +419,8 @@ mod tests {
             title: "Hello".to_string(),
             summary: "A summary".to_string(),
             slug: Some("hello".to_string()),
-            created_at: "2026-04-30T00:00:00Z".to_string(),
-            updated_at: "2026-04-30T00:00:00Z".to_string(),
+            created_at: "2026-04-30T00:00:00Z".to_string().into(),
+            updated_at: "2026-04-30T00:00:00Z".to_string().into(),
             ..Post::default()
         };
         let json = build_article_jsonld(&post, "hello");

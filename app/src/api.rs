@@ -124,7 +124,7 @@ pub async fn select_posts(
             let date_time = parsed_date.with_timezone(&Utc);
             let naive_date = date_time.date_naive();
             let formatted_date = naive_date.format("%b %-d, %Y").to_string();
-            post.created_at = formatted_date;
+            post.created_at = formatted_date.into();
         }
     }
 
@@ -214,7 +214,7 @@ pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
     let date_time = DateTime::parse_from_rfc3339(&post.created_at)?.with_timezone(&Utc);
     let naive_date = date_time.date_naive();
     let formatted_date = naive_date.format("%b %-d").to_string();
-    post.created_at = formatted_date;
+    post.created_at = formatted_date.into();
     post.body = process_markdown(&post.body)?;
 
     Ok(post)
@@ -561,7 +561,7 @@ mod tests {
         Activity {
             id: Some(RecordId::new("activity", id)),
             content: content.to_string(),
-            created_at: created_at.to_string(),
+            created_at: created_at.to_string().into(),
             ..Default::default()
         }
     }

@@ -64,7 +64,7 @@ pub fn component(post: Post, size: PostListSize, divider: bool) -> impl IntoView
         ""
     };
 
-    let created = post.created_at.clone();
+    let created = post.created_at.0.clone();
     let (kicker, day, meta) = parse_date_pieces(&created, size == PostListSize::Featured);
 
     let slug = post.slug.clone().unwrap_or_default();

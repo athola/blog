@@ -123,7 +123,7 @@ fn render_note_row(note: Activity) -> impl IntoView {
     div().class("py-6 border-b border-rule-soft last:border-b-0 flex flex-col gap-2").child((
         // Mono kicker: relative time / created_at
         p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-            .child(note.created_at.clone()),
+            .child(note.created_at.0),
         // Content
         p().class("text-ink text-base leading-relaxed").child(note.content.clone()),
         // Tags

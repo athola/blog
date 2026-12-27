@@ -6,7 +6,7 @@
 //! serialization/deserialization logic and `Default` implementations.
 
 use serde::{Deserialize, Serialize};
-use surrealdb::types::{RecordId, SurrealValue};
+use surrealdb::types::{Datetime, Kind, RecordId, SurrealValue, Value};
 
 #[cfg(feature = "ssr")]
 use axum::extract::FromRef;
@@ -26,6 +26,49 @@ pub struct AppState {
 impl FromRef<AppState> for LeptosOptions {
     fn from_ref(state: &AppState) -> Self {
         state.leptos_options.as_ref().clone()
+    }
+}
+
+/// A point in time: a `datetime` in the database, text everywhere else.
+///
+/// SurrealDB does not convert between `datetime` and `String`, so a plain
+/// `String` field fails to load. Empty means unset, which lets the column's
+/// `DEFAULT` apply on create.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Timestamp(pub String);
+
+impl std::ops::Deref for Timestamp {
+    type Target = String;
+
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+
+impl From<String> for Timestamp {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl SurrealValue for Timestamp {
+    fn kind_of() -> Kind {
+        Datetime::kind_of()
+    }
+
+    fn into_value(self) -> Value {
+        if self.0.is_empty() {
+            return Value::None;
+        }
+        // Text that is not a date is passed on for the database to reject.
+        self.0
+            .parse::<Datetime>()
+            .map_or_else(|_| Value::String(self.0), Value::Datetime)
+    }
+
+    fn from_value(value: Value) -> Result<Self, surrealdb::Error> {
+        Datetime::from_value(value).map(|datetime| Self(datetime.to_string()))
     }
 }
 
@@ -67,8 +110,8 @@ pub struct Post {
     pub read_time: usize,
     pub total_views: usize,
     pub slug: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub is_published: bool,
     pub header_image: Option<String>,
 }
@@ -85,8 +128,8 @@ impl Default for Post {
             read_time: 0,
             total_views: 0,
             slug: None,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: Timestamp::default(),
+            updated_at: Timestamp::default(),
             is_published: true,
             header_image: None,
         }
@@ -103,9 +146,13 @@ pub struct Reference {
     pub tags: Vec<String>,
     pub tech_stack: Vec<String>,
     pub teck_stack_percentage: Vec<u8>,
-    pub created_at: String,
-    pub updated_at: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub is_published: bool,
+}
+
+fn unset(timestamp: &Timestamp) -> bool {
+    timestamp.is_empty()
 }
 
 /// Represents an activity record, typically for an activity stream or event log.
@@ -120,8 +167,8 @@ pub struct Activity {
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub created_at: String,
+    #[serde(skip_serializing_if = "unset")]
+    pub created_at: Timestamp,
 }
 
 #[cfg(test)]
@@ -150,5 +197,17 @@ mod tests {
     fn activity_rejects_wrong_field_types() {
         let invalid = json!({ "content": 123, "tags": "not-an-array" });
         assert!(serde_json::from_value::<Activity>(invalid).is_err());
+    }
+
+    #[test]
+    fn timestamp_is_a_datetime_in_the_database_and_text_in_json() {
+        let text = "2026-04-30T12:00:00Z";
+        let timestamp = Timestamp(text.to_string());
+
+        let stored = timestamp.clone().into_value();
+        assert_eq!(stored, Value::Datetime(text.parse().unwrap()));
+        assert_eq!(Timestamp::from_value(stored).unwrap(), timestamp);
+        assert_eq!(serde_json::to_value(&timestamp).unwrap(), json!(text));
+        assert_eq!(Timestamp::default().into_value(), Value::None);
     }
 }

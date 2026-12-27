@@ -166,8 +166,8 @@ mod tests {
             author: Author::default(),
             read_time: 1,
             total_views: 0,
-            created_at: format!("{year:04}-{month:02}-{day:02}"),
-            updated_at: format!("{year:04}-{month:02}-{day:02}"),
+            created_at: format!("{year:04}-{month:02}-{day:02}").into(),
+            updated_at: format!("{year:04}-{month:02}-{day:02}").into(),
             is_published: true,
             header_image: None,
         }
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn test_group_by_year_undated_fallback() {
         let mut p = mk_post("e", 2024, 1, 1);
-        p.created_at = "garbage".to_string();
+        p.created_at = "garbage".to_string().into();
         let groups = group_by_year(vec![p]);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, "Undated");

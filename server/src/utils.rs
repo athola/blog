@@ -12,7 +12,7 @@
 // upgrade and migrate to the new custom-error API.
 #![allow(deprecated)]
 
-use app::types::{AppState, Author, Post};
+use app::types::{AppState, Author, Post, Timestamp};
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
@@ -403,7 +403,7 @@ pub async fn generate_rss(db: &Surreal<Client>) -> Result<String, ServerFnError>
     let mut posts = published_posts(db, None).await?;
     for post in &mut posts {
         let post_id = format!("{:?}", post.id);
-        let raw_created_at = mem::take(&mut post.created_at);
+        let raw_created_at = mem::take(&mut post.created_at.0);
 
         let date_time = DateTime::parse_from_rfc3339(&raw_created_at).map_err(|e| {
             error!(
@@ -416,7 +416,7 @@ pub async fn generate_rss(db: &Surreal<Client>) -> Result<String, ServerFnError>
             ))
         })?;
         let formatted_date = date_time.to_rfc2822(); // RSS requires RFC 2822 date format.
-        post.created_at = formatted_date;
+        post.created_at = formatted_date.into();
 
         // Process Markdown body to HTML for RSS description.
         let processed_body = process_markdown(&post.body).map_err(|e| {
@@ -447,7 +447,7 @@ pub async fn generate_rss(db: &Surreal<Client>) -> Result<String, ServerFnError>
             if let Some(slug) = slug {
                 item.set_link(format!("https://alexthola.com/post/{slug}"));
             }
-            item.set_pub_date(created_at);
+            item.set_pub_date(created_at.0);
             item
         })
         .collect::<Vec<_>>();
@@ -489,7 +489,7 @@ pub async fn sitemap_handler(State(state): State<AppState>) -> Response<String> 
     #[derive(Serialize, Deserialize, SurrealValue)]
     struct Post {
         slug: Option<String>,
-        created_at: String,
+        created_at: Timestamp,
     }
 
     let AppState { db, .. } = state;
@@ -585,7 +585,7 @@ pub async fn generate_atom(db: &Surreal<Client>) -> Result<String, ServerFnError
     // never bump <updated> and feed readers skip re-fetching.
     let updated = posts
         .iter()
-        .map(|p| &p.updated_at)
+        .map(|p| &p.updated_at.0)
         .max()
         .cloned()
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
