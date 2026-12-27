@@ -11,7 +11,6 @@ on:
       # Build configuration changes
       - "Makefile"
       - "Makefile.toml"
-      - "leptosfmt.toml"
       - "Dockerfile"
       # Deployment configuration changes
       - ".do/**"
@@ -21,7 +20,7 @@ on:
       - "public/**"
       # Configuration files that affect builds
       - ".config/**"
-      - "audit.toml"
+      - ".cargo/audit.toml"
       # Exclude documentation changes from triggering CI
       - "!**/*.md"
       - "!LICENSE"
@@ -30,7 +29,6 @@ on:
       # Exclude non-essential configuration
       - "!.gitleaksignore"
       - "!.semgrep.yml"
-      - "!run_secret_scan.sh"
   pull_request:
     types: [opened, synchronize]
     branches: [ "master" ]
@@ -42,7 +40,6 @@ on:
       # Build configuration changes
       - "Makefile"
       - "Makefile.toml"
-      - "leptosfmt.toml"
       - "Dockerfile"
       # Deployment configuration changes
       - ".do/**"
@@ -52,7 +49,7 @@ on:
       - "public/**"
       # Configuration files that affect builds
       - ".config/**"
-      - "audit.toml"
+      - ".cargo/audit.toml"
       # Exclude documentation changes from triggering CI
       - "!**/*.md"
       - "!LICENSE"
@@ -61,7 +58,6 @@ on:
       # Exclude non-essential configuration
       - "!.gitleaksignore"
       - "!.semgrep.yml"
-      - "!run_secret_scan.sh"
 
 permissions:
   contents: read
@@ -248,40 +244,16 @@ jobs:
         echo " Building workspace (profile: ${{ matrix.profile }})..."
         if [ "${{ matrix.profile }}" = "dev" ]; then
           cargo build --workspace
-          echo " Initializing database for tests..."
-          make init-db || echo "Database initialization completed"
           echo "SurrealDB version: $(surreal --version 2>/dev/null || echo "unknown")"
-          echo " Running fast unit and integration tests (excluding server integration tests)..."
-          # Run only unit tests, not resource-intensive server integration tests
-          cargo test --workspace --no-fail-fast --lib --bins -- --test-threads=4
-          cargo test migration_core_tests --no-fail-fast
-          cargo test schema_evolution_tests --no-fail-fast
-          cargo test server_unit_tests --no-fail-fast
-          cargo test activity_feed_tests --no-fail-fast -- --test-threads=1
+          # Separate from the workspace: frontend's hydrate feature breaks the server binary
+          cargo test --workspace --exclude server --no-fail-fast -- --test-threads=4
+          cargo test -p server --no-fail-fast -- --test-threads=4
         else
           cargo build --workspace --profile server
           cargo test --profile server --no-fail-fast -p app -p server -p markdown --lib --bins
-          cargo test migration_core_tests --profile server --no-fail-fast
-          cargo test schema_evolution_tests --profile server --no-fail-fast
-          cargo test server_unit_tests --profile server --no-fail-fast
+          cargo test --profile server --no-fail-fast --test migration_core_tests
         fi
         echo " Build and tests completed"
-    
-    - name: Upload build artifacts
-      if: matrix.profile == 'release'
-      uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
-      with:
-        name: rust-build-artifacts
-        path: |
-          target/release/
-          target/wasm-release/
-          Cargo.lock
-          migrations/
-          schemas/
-          events/
-          **/*.surql
-          scripts/db.sh
-        retention-days: 1
 
   coverage:
     runs-on: ubuntu-latest
@@ -404,15 +376,13 @@ jobs:
     - name: Run test coverage
       timeout-minutes: 30
       run: |
-        echo "Initializing database for coverage tests..."
-        make init-db || echo "Database initialization completed"
         echo "Running coverage analysis with safe compiler flags..."
-        cargo llvm-cov nextest --workspace --lcov --output-path test-results/coverage/lcov.info -E 'not (test(server_integration_tests) | test(activity_feed_tests))'
+        cargo llvm-cov nextest --workspace --lcov --output-path test-results/coverage/lcov.info
 
     - name: Generate HTML coverage report
       run: |
         echo " Generating HTML coverage report..."
-        cargo llvm-cov nextest --workspace --html --output-dir test-results/coverage/html -E 'not (test(server_integration_tests) | test(activity_feed_tests))'
+        cargo llvm-cov report --html --output-dir test-results/coverage/html
     
     - name: Upload coverage reports
       uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
@@ -472,7 +442,7 @@ jobs:
       run: |
         echo "Running security audit..."
         cargo install --locked cargo-audit --quiet 2>/dev/null || cargo install --locked cargo-audit
-        cargo audit --deny warnings --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2024-0320 || echo "Security audit found issues"
+        cargo audit --deny warnings || echo "Security audit found issues"
 
     - name: Check for unused dependencies
       timeout-minutes: 20
@@ -481,16 +451,6 @@ jobs:
         cargo install --locked cargo-udeps --quiet 2>/dev/null || cargo install --locked cargo-udeps
         cargo +nightly udeps --all-targets || echo " Unused dependencies found"
 
-    - name: Performance benchmarks
-      timeout-minutes: 15
-      run: |
-        echo " Running performance benchmarks..."
-        if find . -name "benches" -type d | grep -q .; then
-          timeout 600 cargo bench --workspace || echo " Benchmarks failed or timed out"
-        else
-          echo " No benchmarks found, skipping performance tests"
-        fi
-    
     - name: Install WASM target
       run: rustup target add wasm32-unknown-unknown
 

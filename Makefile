@@ -5,10 +5,9 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 .PHONY: help format fmt build build-release rebuild rebuild-clean \
-	lint lint-fix lint-md lint-tokens test test-ci test-unit test-server-integration \
-	test-server-integration-embedded test-integration-pattern test-report \
-	test-coverage test-coverage-html test-retry test-db test-email \
-	test-migrations test-server build-assets install-pkgs install-test-tools \
+	lint lint-fix lint-md lint-tokens test test-server-integration test-report \
+	test-coverage test-coverage-html test-retry test-email test-migrations \
+	build-assets install-pkgs install-test-tools \
 	install-surrealdb upgrade security outdated sort spellcheck udeps bloat \
 	init-db start-db stop-db reset-db watch teardown clean-test-artifacts \
 	validate server server-release precommit githooks \
@@ -19,7 +18,6 @@ dev: watch
 all: build test
 
 include .config.mk
-export OPENSSL_NO_VENDOR := 1
 
 CARGO_MAKE_CMD := cargo make --makefile Makefile.toml
 ECHO_PREFIX := @echo '[$@]:'
@@ -57,13 +55,10 @@ help:
 	@echo "  validate            : Run full validation workflow"
 	@echo ""
 	@echo "Testing:"
-	@echo "  test                : Run full cargo test suite (with assets)"
-	@echo "  test-ci             : Lightweight CI integration tests"
-	@echo "  test-unit           : Unit tests only"
-	@echo "  test-server         : Server-focused nextest suite"
-	@echo "  test-db             : Database-focused nextest suite"
+	@echo "  test                : Run every test, including server integration"
+	@echo "  test-server-integration : Server integration tests only (needs surreal)"
 	@echo "  test-email          : Email-focused nextest suite"
-	@echo "  test-migrations     : Migration-focused nextest suite"
+	@echo "  test-migrations     : Database migration tests only"
 	@echo "  test-retry          : Retry-focused nextest suite"
 	@echo "  test-coverage       : Generate lcov coverage report"
 	@echo "  test-coverage-html  : Generate HTML coverage report"
@@ -71,7 +66,7 @@ help:
 	@echo ""
 	@echo "Database:"
 	@echo "  start-db / stop-db  : Manage local SurrealDB instance"
-	@echo "  init-db             : Initialize database users"
+	@echo "  init-db             : Alias of start-db"
 	@echo "  reset-db            : Stop, wipe, and restart database"
 	@echo ""
 	@echo "Documentation:"
@@ -163,82 +158,33 @@ build-assets:
 		echo "Installing WebAssembly target..."; \
 		rustup target add wasm32-unknown-unknown; \
 	fi
-	@if [ ! -f target/site/pkg/blog.css ] || [ ! -f target/site/pkg/blog.js ] || [ ! -f target/site/pkg/blog.wasm ]; then \
+	@if ! ls target/site/pkg/blog*.css target/site/pkg/blog*.js target/site/pkg/blog*.wasm >/dev/null 2>&1; then \
 		echo "Assets missing or incomplete, rebuilding..."; \
 		cargo leptos build; \
 	else \
 		echo "Assets already exist, skipping build"; \
 	fi
 
+# A --workspace build also enables leptos/hydrate (from frontend) in the server
+# binary, which then panics while rendering, so server is tested on its own.
 test: build-assets
 	$(ECHO_PREFIX) Testing $(PROJECT)
-	@echo "Running Rust unit and integration tests..."
-	@set -a; . ./.env.test; set +a; cargo test --workspace --no-fail-fast --lib --bins
-	@set -a; . ./.env.test; set +a; cargo test migration_core_tests --no-fail-fast
-	@set -a; . ./.env.test; set +a; cargo test schema_evolution_tests --no-fail-fast
-ifeq ($(RUN_SERVER_INTEGRATION_TESTS),1)
-	@$(SCRIPTS_DIR)/run_integration_tests.sh
-else
-	@echo "Skipping server_integration_tests (set RUN_SERVER_INTEGRATION_TESTS=1 to enable)"
-endif
-	@echo ""
-	@echo "Full test suite completed successfully!"
-	@echo "Note: Run 'make test-server-integration' separately to test server functionality"
+	@cargo test --workspace --exclude server --no-fail-fast
+	@cargo test -p server --no-fail-fast
 
-test-server-integration:
+test-server-integration: build-assets
 	$(ECHO_PREFIX) Running server integration tests
-	@test -f $(SCRIPTS_DIR)/db.sh || { echo "Error: missing $(SCRIPTS_DIR)/db.sh"; exit 1; }
-	@test -f $(SCRIPTS_DIR)/stop-db.sh || { echo "Error: missing $(SCRIPTS_DIR)/stop-db.sh"; exit 1; }
-	@echo "Starting database for integration tests..."
-	@bash $(SCRIPTS_DIR)/db.sh
-	@echo "Running server integration tests..."
-	@set -a; . ./.env.test; set +a; cargo test --test server_integration_tests --no-fail-fast || true
-	@echo "Cleaning up database..."
-	@bash $(SCRIPTS_DIR)/stop-db.sh
+	@cargo test -p server --test server_integration_tests
 
-test-server-integration-embedded:
-	@echo "  Checking for existing database process..."
-	@bash $(SCRIPTS_DIR)/stop-db.sh
-	@echo "  Starting fresh database instance..."
-	@bash $(SCRIPTS_DIR)/db.sh
-	@echo "  Running server integration tests..."
-	@set -a; . ./.env.test; set +a; cargo test --test server_integration_tests --no-fail-fast -- --test-threads=1 || (echo "Server integration tests failed, cleaning up..." && bash $(SCRIPTS_DIR)/stop-db.sh && false)
-	@echo "  Cleaning up database process..."
-	@bash $(SCRIPTS_DIR)/stop-db.sh
-	@echo "  Server integration tests completed successfully"
-
-test-ci:
-	@echo "  Running lightweight CI tests..."
-	@for test in $$(find . -name "*_ci*.rs" -o -name "*ci_*.rs" | sed 's/\.rs$$//' | xargs basename -a); do \
-		echo "  Running CI test: $$test"; \
-		set -a; . ./.env.test; set +a; cargo test --test $$test --features ci --no-fail-fast -- --test-threads=1 || exit 1; \
-	done
-	@echo "  CI tests completed successfully"
-
-test-unit:
-	@echo "  Running unit tests only..."
-	@for test in $$(find . -name "*_unit*.rs" -o -name "*unit_*.rs" | sed 's/\.rs$$//' | xargs basename -a); do \
-		echo "  Running unit test: $$test"; \
-		set -a; . ./.env.test; set +a; cargo test --test $$test --no-fail-fast || exit 1; \
-	done
-	@echo "  Unit tests completed successfully"
-
-test-integration-pattern:
-	@echo "  Running integration tests matching pattern..."
-	@for test in $$(find . -name "*integration*.rs" | sed 's/\.rs$$//' | xargs basename -a); do \
-		echo "  Running integration test: $$test"; \
-		set -a; . ./.env.test; set +a; cargo test --test $$test --no-fail-fast -- --test-threads=1 || exit 1; \
-	done
-	@echo "  Integration pattern tests completed successfully"
+test-migrations:
+	$(ECHO_PREFIX) Running migration tests
+	@cargo test --test migration_core_tests
 
 $(eval $(call BRIDGE_CARGO_MAKE,test-report,Running nextest CI profile))
 $(eval $(call BRIDGE_CARGO_MAKE,test-coverage,Generating lcov coverage report))
 $(eval $(call BRIDGE_CARGO_MAKE,test-coverage-html,Generating HTML coverage report))
 $(eval $(call BRIDGE_CARGO_MAKE,test-retry,Running retry-focused tests))
-$(eval $(call BRIDGE_CARGO_MAKE,test-db,Running database-focused tests))
 $(eval $(call BRIDGE_CARGO_MAKE,test-email,Running email-focused tests))
-$(eval $(call BRIDGE_CARGO_MAKE,test-migrations,Running migration-focused tests))
-$(eval $(call BRIDGE_CARGO_MAKE,test-server,Running server-focused tests))
 $(eval $(call BRIDGE_CARGO_MAKE,clean-test-artifacts,Removing cached test artifacts))
 $(eval $(call BRIDGE_CARGO_MAKE,install-test-tools,Installing cargo-nextest and cargo-llvm-cov))
 
@@ -291,29 +237,13 @@ githooks:
 
 ## --- Database management --------------------------------------------------
 
-init-db:
-	$(ECHO_PREFIX) Initializing database users
-	@if [ -f "$(SCRIPTS_DIR)/ensure-db-ready.sh" ]; then \
-		bash $(SCRIPTS_DIR)/ensure-db-ready.sh; \
-	elif [ -f "$(SCRIPTS_DIR)/init-db.sh" ]; then \
-		bash $(SCRIPTS_DIR)/init-db.sh; \
-	else \
-		echo "No database initialization script found"; \
-		exit 1; \
-	fi
-
-start-db:
-	$(ECHO_PREFIX) Starting SurrealDB {background}
-	@test -f $(SCRIPTS_DIR)/ensure-db-ready.sh || { echo "Error: missing $(SCRIPTS_DIR)/ensure-db-ready.sh"; exit 1; }
-	@if [ -f .env ]; then \
-		export $$(grep -v '^#' .env | xargs) && bash $(SCRIPTS_DIR)/ensure-db-ready.sh; \
-	else \
-		bash $(SCRIPTS_DIR)/ensure-db-ready.sh; \
-	fi
+init-db start-db:
+	$(ECHO_PREFIX) Starting and initializing SurrealDB {background}
+	@if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
+	bash $(SCRIPTS_DIR)/ensure-db-ready.sh
 
 stop-db:
 	$(ECHO_PREFIX) Stopping SurrealDB processes
-	@test -f $(SCRIPTS_DIR)/stop-db.sh || { echo "Error: missing $(SCRIPTS_DIR)/stop-db.sh"; exit 1; }
 	@bash $(SCRIPTS_DIR)/stop-db.sh
 
 reset-db: stop-db
@@ -360,10 +290,10 @@ server-release:
 validate: fmt lint lint-tokens test
 	$(ECHO_PREFIX) Validating $(PROJECT) for PR submission
 	@echo "Running security scans..."
-	@if [ -f "$(SCRIPTS_DIR)/run_secret_scan.sh" ]; then chmod +x $(SCRIPTS_DIR)/run_secret_scan.sh && $(SCRIPTS_DIR)/run_secret_scan.sh; else echo "Note: Secret scan script not found"; fi
+	@$(SCRIPTS_DIR)/run_secret_scan.sh
 	@echo "Running security audit..."
 	@if command -v cargo-audit >/dev/null 2>&1; then \
-		cargo audit --no-fetch --deny warnings --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2024-0320 || echo "Warning: Security audit found issues"; \
+		cargo audit --no-fetch --deny warnings || echo "Warning: Security audit found issues"; \
 	else \
 		echo "Note: cargo-audit not installed; skipping security audit"; \
 	fi
@@ -381,14 +311,7 @@ validate: fmt lint lint-tokens test
 	@cargo build --workspace --profile server
 	@echo "Running test coverage..."
 	@if command -v cargo-llvm-cov >/dev/null 2>&1 && command -v cargo-nextest >/dev/null 2>&1; then \
-		mkdir -p test-results/coverage/html; \
-		echo "Cleaning previous coverage data..."; \
-		cargo llvm-cov clean --workspace >/dev/null 2>&1 || true; \
-		if cargo llvm-cov nextest --workspace --lib --bins --exclude server_integration_tests --html --output-dir test-results/coverage/html 2>&1 | grep -v "functions have mismatched data"; then \
-			echo "Coverage report available at: test-results/coverage/html/index.html"; \
-		else \
-			echo "Warning: cargo llvm-cov nextest failed; skipping coverage report generation"; \
-		fi; \
+		$(MAKE) test-coverage-html; \
 	else \
 		echo "Note: cargo-llvm-cov or cargo-nextest not installed; skipping coverage report generation"; \
 	fi

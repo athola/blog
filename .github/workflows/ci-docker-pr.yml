@@ -13,7 +13,6 @@ on:
       - 'frontend/**'
       - 'server/**'
       - 'shared_utils/**'
-      - 'build.rs'
       - '.do/**'  # DigitalOcean deployment config
 
 jobs:

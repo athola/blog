@@ -55,7 +55,6 @@ COPY shared_utils/ ./shared_utils/
 COPY public/ ./public/
 COPY style/ ./style/
 COPY Cargo.toml Cargo.lock ./
-COPY build.rs ./
 
 # Build the application with optimizations.
 # CARGO_BUILD_JOBS=2 limits parallel rustc instances to avoid OOM on

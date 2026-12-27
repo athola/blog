@@ -10,10 +10,6 @@ args = ["fmt"]
 workspace = false
 
 # cleaning
-[tasks.clean-state]
-script = """
-rm hello-*.state
-"""
 
 [tasks.clean]
 command = "cargo"
@@ -23,11 +19,6 @@ args = ["clean"]
 [tasks.build]
 command = "cargo"
 args = ["build", "--workspace"]
-workspace = false
-
-[tasks.build-release]
-command = "cargo"
-args = ["build", "--workspace", "--release"]
 workspace = false
 
 [tasks.build-clean]
@@ -62,7 +53,7 @@ workspace = false
 # generic/inline functions compiled across multiple crates. It's harmless.
 [tasks.test-coverage]
 script = """
-cargo llvm-cov nextest --workspace --lib --bins --exclude server_integration_tests --lcov --output-path test-results/coverage/lcov.info 2>&1 | \
+cargo llvm-cov nextest --workspace --lib --bins --lcov --output-path test-results/coverage/lcov.info 2>&1 | \
   grep -v "functions have mismatched data" || true
 """
 workspace = false
@@ -71,7 +62,7 @@ dependencies = ["install-test-tools", "clean-coverage"]
 # Coverage with HTML report
 [tasks.test-coverage-html]
 script = """
-cargo llvm-cov nextest --workspace --lib --bins --exclude server_integration_tests --html --output-dir test-results/coverage/html 2>&1 | \
+cargo llvm-cov nextest --workspace --lib --bins --html --output-dir test-results/coverage/html 2>&1 | \
   grep -v "functions have mismatched data" || \
   { echo "Coverage report available at: test-results/coverage/html/index.html"; exit 0; }
 """
@@ -85,22 +76,9 @@ args = ["nextest", "run", "--workspace", "--", "retry"]
 workspace = false
 dependencies = ["install-test-tools"]
 
-[tasks.test-db]
-command = "cargo"
-args = ["nextest", "run", "--workspace", "--", "db"]
-workspace = false
-dependencies = ["install-test-tools"]
-
 [tasks.test-email]
 command = "cargo"
 args = ["nextest", "run", "--workspace", "--", "email"]
-workspace = false
-dependencies = ["install-test-tools"]
-
-# Server integration tests
-[tasks.test-server]
-command = "cargo"
-args = ["nextest", "run", "--workspace", "--", "server"]
 workspace = false
 dependencies = ["install-test-tools"]
 
@@ -125,13 +103,6 @@ mkdir -p test-results/{junit,coverage,reports}
 """
 workspace = false
 
-# Integration tests for migrations
-[tasks.test-migrations]
-command = "cargo"
-args = ["nextest", "run", "--workspace", "--", "migration"]
-workspace = false
-dependencies = ["install-test-tools"]
-
 # linting
 [tasks.lint]
 command = "cargo"
@@ -146,16 +117,6 @@ workspace = false
 [tasks.bloat]
 command = "cargo"
 args = ["bloat", "${@}"]
-workspace = false
-
-[tasks.leptos]
-command = "cargo"
-args = ["leptos", "${@}"]
-workspace = false
-
-[tasks.machete]
-command = "cargo"
-args = ["machete"]
 workspace = false
 
 [tasks.outdated]
@@ -182,19 +143,6 @@ workspace = false
 toolchain = "nightly"
 command = "cargo"
 args = ["udeps", "--all-targets"]
-workspace = false
-
-[tasks.valgrind]
-command = "cargo"
-args = ["valgrind", "run", "--bin", "server"]
-workspace = false
-
-[tasks.cargo-check]
-dependencies = [
-	"security",
-	"bloat",
-	"udeps",
-]
 workspace = false
 
 # dependency management

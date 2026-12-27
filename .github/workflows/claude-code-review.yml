@@ -13,14 +13,13 @@ on:
       # Build configuration changes
       - "Makefile"
       - "Makefile.toml"
-      - "leptosfmt.toml"
       - "Dockerfile"
       # Frontend assets and styling (affects build output)
       - "style/**/*.css"
       - "style/**/*.js"
       - "public/**"
       - ".config/**"
-      - "audit.toml"
+      - ".cargo/audit.toml"
       # Exclude documentation changes from triggering review
       - "!**/*.md"
       - "!LICENSE"
@@ -29,7 +28,6 @@ on:
       # Exclude non-essential configuration
       - "!.gitleaksignore"
       - "!.semgrep.yml"
-      - "!run_secret_scan.sh"
 
 permissions:
   contents: read

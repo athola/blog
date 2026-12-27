@@ -15,7 +15,6 @@ on:
       - 'frontend/**'
       - 'server/**'
       - 'shared_utils/**'
-      - 'build.rs'
       - 'style/**'
       - 'public/**'
       - '.do/**'  # DigitalOcean deployment config
@@ -32,7 +31,6 @@ on:
       - 'frontend/**'
       - 'server/**'
       - 'shared_utils/**'
-      - 'build.rs'
       - 'style/**'
       - 'public/**'
       - '.do/**'  # DigitalOcean deployment config
