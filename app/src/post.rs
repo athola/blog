@@ -22,7 +22,7 @@ use leptos_router::{
 use crate::{
     api::{increment_views, select_post},
     components::{
-        loader,
+        date_stamp, loader,
         toc::{self, TocHeading},
     },
     types::Post,
@@ -270,11 +270,7 @@ fn extract_h2_headings(html: &str) -> Vec<TocHeading> {
                 let raw_text = &html[text_start..text_start + end];
                 let text = strip_html_tags(raw_text);
                 if let Some(anchor) = anchor {
-                    headings.push(TocHeading {
-                        level: 2,
-                        text,
-                        anchor,
-                    });
+                    headings.push(TocHeading { text, anchor });
                 }
                 i = text_start + end + 5;
                 continue;
@@ -304,45 +300,10 @@ fn strip_html_tags(s: &str) -> String {
 /// Returns (kicker, day_line, year_line) for the pre-title meta row.
 /// Falls back to ("PUBLISHED", &raw, "") for unparsable dates.
 fn format_post_date(created_at: &str) -> (String, String, String) {
-    let date_part = created_at.split('T').next().unwrap_or(created_at);
-    let parts: Vec<&str> = date_part.split('-').collect();
-    if parts.len() == 3
-        && parts[0].len() == 4
-        && parts[0].chars().all(|c| c.is_ascii_digit())
-        && parts[2].chars().all(|c| c.is_ascii_digit())
-    {
-        let year = parts[0];
-        let month = month_long(parts[1]).unwrap_or(parts[1]);
-        let day = parts[2].trim_start_matches('0');
-        (
-            "PUBLISHED".to_string(),
-            format!("{} {},", month, day),
-            year.to_string(),
-        )
-    } else {
-        (
-            "PUBLISHED".to_string(),
-            created_at.to_string(),
-            String::new(),
-        )
-    }
-}
-
-fn month_long(month_num: &str) -> Option<&'static str> {
-    match month_num {
-        "01" => Some("January"),
-        "02" => Some("February"),
-        "03" => Some("March"),
-        "04" => Some("April"),
-        "05" => Some("May"),
-        "06" => Some("June"),
-        "07" => Some("July"),
-        "08" => Some("August"),
-        "09" => Some("September"),
-        "10" => Some("October"),
-        "11" => Some("November"),
-        "12" => Some("December"),
-        _ => None,
+    let kicker = "PUBLISHED".to_string();
+    match date_stamp::parse_iso_date(created_at) {
+        Some((year, month, day)) => (kicker, format!("{month} {day},"), year.to_string()),
+        None => (kicker, created_at.to_string(), String::new()),
     }
 }
 
@@ -386,11 +347,6 @@ fn json_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_post_component_signature() {
-        let _: fn() -> _ = component;
-    }
 
     #[test]
     fn test_extract_h2_with_id() {

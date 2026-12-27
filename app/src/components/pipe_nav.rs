@@ -47,11 +47,7 @@ pub fn component(current_route: String) -> impl IntoView {
                 .iter()
                 .enumerate()
                 .map(|(i, (href, label))| {
-                    let is_current = if *href == "/" {
-                        current_route == "/"
-                    } else {
-                        current_route == *href || current_route.starts_with(&format!("{}/", href))
-                    };
+                    let is_current = is_active(&current_route, href);
                     let separator = if i > 0 {
                         Some(span().class("text-ink-4").child("|"))
                     } else {
@@ -73,27 +69,26 @@ pub fn component(current_route: String) -> impl IntoView {
         ))
 }
 
+/// Whether `route` belongs to the nav item `href`: `/` matches only itself,
+/// other items also match the pages below them.
+fn is_active(route: &str, href: &str) -> bool {
+    route == href
+        || href != "/"
+            && route
+                .strip_prefix(href)
+                .is_some_and(|rest| rest.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_pipe_nav_structure() {
-        let _: fn(String) -> _ = component;
-    }
-
-    #[test]
-    fn test_pipe_nav_items_constant() {
-        assert_eq!(NAV_ITEMS.len(), 4);
-        assert_eq!(NAV_ITEMS[0].0, "/");
-    }
-
-    #[test]
-    fn test_pipe_nav_route_match_root() {
-        // "/" must match exactly, not any path that starts with "/"
-        let path = "/notes";
-        assert_ne!(path, "/");
-        // paths starting with "/notes/" should match notes
-        assert!("/notes/something".starts_with("/notes/"));
+    fn is_active_matches_the_item_and_its_children() {
+        assert!(is_active("/", "/"));
+        assert!(is_active("/notes", "/notes"));
+        assert!(is_active("/notes/42", "/notes"));
+        assert!(!is_active("/notes", "/"));
+        assert!(!is_active("/notes-archive", "/notes"));
     }
 }

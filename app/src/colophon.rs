@@ -74,13 +74,3 @@ fn stack_row(name: &'static str, description: &'static str, href: &'static str) 
         leptos::html::span().class("text-ink-2").child(description),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_colophon_component_signature() {
-        let _: fn() -> _ = component;
-    }
-}

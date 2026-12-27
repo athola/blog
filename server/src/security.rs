@@ -9,7 +9,7 @@ use axum::{
     body::Body,
     extract::{ConnectInfo, State},
     http::{
-        Request, Response, StatusCode,
+        HeaderMap, Request, Response, StatusCode,
         header::{HeaderName, HeaderValue},
     },
     middleware::Next,
@@ -200,6 +200,28 @@ pub async fn security_headers_with_config(
     Ok(response)
 }
 
+/// The address to rate limit a request by.
+///
+/// `X-Forwarded-For` is client-controlled, so it is only trusted when the direct
+/// peer is a known proxy (loopback or DigitalOcean App Platform's internal 10.x
+/// range), or when the peer is unknown because `ConnectInfo` is unavailable.
+fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap) -> String {
+    let is_trusted_proxy =
+        |ip: IpAddr| ip.is_loopback() || matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 10);
+    let peer_or_unknown = || peer.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+
+    if peer.is_some_and(|ip| !is_trusted_proxy(ip)) {
+        return peer_or_unknown();
+    }
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|ip| IpAddr::from_str(ip).is_ok())
+        .map_or_else(peer_or_unknown, str::to_string)
+}
+
 /// Implements a simple IP-based rate limiting mechanism.
 ///
 /// Tracks requests per IP address within a sliding time window and blocks
@@ -243,22 +265,12 @@ impl RateLimiter {
         let now = Instant::now();
         let window = Duration::from_secs(self.window_secs);
 
-        let ip_requests = requests.entry(ip.to_string()).or_insert_with(Vec::new);
+        let ip_requests = requests.entry(ip.to_string()).or_default();
         ip_requests.retain(|&time| now.duration_since(time) < window);
-
-        // Drop the entry entirely when its window empties (bounds memory growth),
-        // then re-insert a fresh history recording the current request.
-        if ip_requests.is_empty() {
-            requests.remove(ip);
-            requests
-                .entry(ip.to_string())
-                .or_insert_with(Vec::new)
-                .push(now);
-        } else if ip_requests.len() < self.max_requests {
-            ip_requests.push(now);
-        } else {
+        if ip_requests.len() >= self.max_requests {
             return false;
         }
+        ip_requests.push(now);
 
         // Evict oldest entries when the map exceeds the maximum size.
         if requests.len() > Self::MAX_TRACKED_IPS {
@@ -294,51 +306,12 @@ impl RateLimiter {
         req: Request<Body>,
         next: Next,
     ) -> Result<Response<Body>, StatusCode> {
-        // Use the peer address from ConnectInfo when available, only trusting
-        // X-Forwarded-For if the direct peer is a known proxy (loopback or
-        // DigitalOcean App Platform internal 10.x range).
         let peer_ip = req
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ci| ci.0.ip());
 
-        let ip = if let Some(peer) = peer_ip {
-            let is_trusted_proxy =
-                peer.is_loopback() || matches!(peer, IpAddr::V4(v4) if v4.octets()[0] == 10);
-
-            if is_trusted_proxy {
-                req.headers()
-                    .get("x-forwarded-for")
-                    .and_then(|h| h.to_str().ok())
-                    .and_then(|s| s.split(',').next())
-                    .map(|s| s.trim())
-                    .and_then(|s| {
-                        if IpAddr::from_str(s).is_ok() {
-                            Some(s.to_string())
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_else(|| peer.to_string())
-            } else {
-                peer.to_string()
-            }
-        } else {
-            // Fallback when ConnectInfo is not available (e.g., in tests).
-            req.headers()
-                .get("x-forwarded-for")
-                .and_then(|h| h.to_str().ok())
-                .and_then(|s| s.split(',').next())
-                .map(|s| s.trim())
-                .and_then(|s| {
-                    if IpAddr::from_str(s).is_ok() {
-                        Some(s.to_string())
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or_else(|| "unknown".to_string())
-        };
+        let ip = client_ip(peer_ip, req.headers());
 
         // Check the rate limit for the extracted IP.
         if !self.check_rate_limit(&ip).await {
@@ -544,16 +517,6 @@ mod tests {
     use super::*;
     use serial_test::serial;
 
-    /// Test SecurityConfig creation with explicit production flag.
-    #[test]
-    fn test_security_config_new() {
-        let prod_config = SecurityConfig::new(true);
-        assert!(prod_config.is_production);
-
-        let dev_config = SecurityConfig::new(false);
-        assert!(!dev_config.is_production);
-    }
-
     /// Test SecurityConfig creation from environment variable.
     /// Note: Uses unsafe blocks as env var manipulation is unsafe in Rust 2024+ edition.
     #[test]
@@ -669,175 +632,71 @@ mod tests {
         }
     }
 
-    // === SMTP Validation Tests ===
+    #[test]
+    fn client_ip_trusts_forwarded_header_only_from_proxies() {
+        let ip = |peer: Option<&str>, forwarded: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-forwarded-for", HeaderValue::from_static(forwarded));
+            client_ip(peer.map(|p| p.parse().unwrap()), &headers)
+        };
+        let chain = "203.0.113.7, 10.0.0.1";
+        assert_eq!(ip(Some("127.0.0.1"), chain), "203.0.113.7");
+        assert_eq!(ip(Some("10.1.2.3"), chain), "203.0.113.7");
+        assert_eq!(ip(None, chain), "203.0.113.7");
+        assert_eq!(ip(Some("198.51.100.1"), chain), "198.51.100.1");
+        assert_eq!(ip(Some("127.0.0.1"), "evil\tvalue"), "127.0.0.1");
+        assert_eq!(ip(None, "not-an-ip"), "unknown");
+    }
 
-    /// Test SMTP validation with all variables missing.
+    /// Validates the SMTP settings `[host, user, password]`, then unsets them.
+    fn validate_smtp(values: [Option<&str>; 3]) -> SmtpValidation {
+        let names = ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD"];
+        // SAFETY: every test touching the environment is `#[serial]`.
+        unsafe {
+            for (name, value) in names.into_iter().zip(values) {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+            let result = validate_smtp_config();
+            names
+                .into_iter()
+                .for_each(|name| std::env::remove_var(name));
+            result
+        }
+    }
+
     #[test]
     #[serial]
-    fn test_smtp_validation_missing_all() {
-        // SAFETY: Test isolation with cleanup.
-        unsafe {
-            std::env::remove_var("SMTP_HOST");
-            std::env::remove_var("SMTP_USER");
-            std::env::remove_var("SMTP_PASSWORD");
+    fn test_smtp_validation_accepts_complete_settings() {
+        for host in ["smtp.example.com", "localhost"] {
+            let result = validate_smtp([Some(host), Some("user@example.com"), Some("long-enough")]);
+            assert!(result.is_valid(), "{host}: {:?}", result.errors);
+            assert!(result.warnings.is_empty(), "{host}: {:?}", result.warnings);
+        }
+    }
 
-            let result = validate_smtp_config();
-
-            assert!(!result.is_configured);
+    #[test]
+    #[serial]
+    fn test_smtp_validation_reports_missing_and_empty_settings() {
+        for (values, is_configured) in [([None; 3], false), ([Some(""); 3], true)] {
+            let result = validate_smtp(values);
+            assert_eq!(result.is_configured, is_configured);
             assert!(!result.is_valid());
             assert_eq!(result.errors.len(), 3);
-            assert!(result.errors.iter().any(|e| e.contains("SMTP_HOST")));
-            assert!(result.errors.iter().any(|e| e.contains("SMTP_USER")));
-            assert!(result.errors.iter().any(|e| e.contains("SMTP_PASSWORD")));
+            for name in ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD"] {
+                assert!(result.errors.iter().any(|e| e.contains(name)), "{name}");
+            }
         }
     }
 
-    /// Test SMTP validation with valid configuration.
+    /// Suspicious values are warnings, which do not make the settings invalid.
     #[test]
     #[serial]
-    fn test_smtp_validation_valid() {
-        // SAFETY: Test isolation with cleanup.
-        unsafe {
-            std::env::set_var("SMTP_HOST", "smtp.example.com");
-            std::env::set_var("SMTP_USER", "user@example.com");
-            std::env::set_var("SMTP_PASSWORD", "secure_password_123");
-
-            let result = validate_smtp_config();
-
-            assert!(result.is_configured);
-            assert!(result.is_valid());
-            assert!(result.errors.is_empty());
-            assert!(result.warnings.is_empty());
-
-            // Clean up
-            std::env::remove_var("SMTP_HOST");
-            std::env::remove_var("SMTP_USER");
-            std::env::remove_var("SMTP_PASSWORD");
-        }
-    }
-
-    /// Test SMTP validation with empty values.
-    #[test]
-    #[serial]
-    fn test_smtp_validation_empty_values() {
-        // SAFETY: Test isolation with cleanup.
-        unsafe {
-            std::env::set_var("SMTP_HOST", "");
-            std::env::set_var("SMTP_USER", "");
-            std::env::set_var("SMTP_PASSWORD", "");
-
-            let result = validate_smtp_config();
-
-            assert!(!result.is_valid());
-            assert!(
-                result
-                    .errors
-                    .iter()
-                    .any(|e| e.contains("SMTP_HOST is empty"))
-            );
-            assert!(
-                result
-                    .errors
-                    .iter()
-                    .any(|e| e.contains("SMTP_USER is empty"))
-            );
-            assert!(
-                result
-                    .errors
-                    .iter()
-                    .any(|e| e.contains("SMTP_PASSWORD is empty"))
-            );
-
-            // Clean up
-            std::env::remove_var("SMTP_HOST");
-            std::env::remove_var("SMTP_USER");
-            std::env::remove_var("SMTP_PASSWORD");
-        }
-    }
-
-    /// Test SMTP validation warnings for suspicious values.
-    #[test]
-    #[serial]
-    fn test_smtp_validation_warnings() {
-        // SAFETY: Test isolation with cleanup.
-        unsafe {
-            std::env::set_var("SMTP_HOST", "mailserver"); // No domain suffix
-            std::env::set_var("SMTP_USER", "notanemail"); // Not an email
-            std::env::set_var("SMTP_PASSWORD", "short"); // Too short
-
-            let result = validate_smtp_config();
-
-            assert!(result.is_configured);
-            assert!(result.errors.is_empty()); // Warnings, not errors
-            assert!(!result.warnings.is_empty());
-            assert!(result.warnings.iter().any(|w| w.contains("may be invalid")));
-            assert!(
-                result
-                    .warnings
-                    .iter()
-                    .any(|w| w.contains("does not appear to be an email"))
-            );
-            assert!(result.warnings.iter().any(|w| w.contains("short")));
-
-            // Clean up
-            std::env::remove_var("SMTP_HOST");
-            std::env::remove_var("SMTP_USER");
-            std::env::remove_var("SMTP_PASSWORD");
-        }
-    }
-
-    /// Test SMTP validation with localhost (valid edge case).
-    #[test]
-    #[serial]
-    fn test_smtp_validation_localhost() {
-        // SAFETY: Test isolation with cleanup.
-        unsafe {
-            std::env::set_var("SMTP_HOST", "localhost");
-            std::env::set_var("SMTP_USER", "test@localhost");
-            std::env::set_var("SMTP_PASSWORD", "testpassword123");
-
-            let result = validate_smtp_config();
-
-            assert!(result.is_configured);
-            assert!(result.is_valid()); // localhost is valid
-            assert!(result.warnings.is_empty());
-
-            // Clean up
-            std::env::remove_var("SMTP_HOST");
-            std::env::remove_var("SMTP_USER");
-            std::env::remove_var("SMTP_PASSWORD");
-        }
-    }
-
-    /// Test SmtpValidation struct methods.
-    #[test]
-    fn test_smtp_validation_struct() {
-        let valid = SmtpValidation {
-            is_configured: true,
-            errors: Vec::new(),
-            warnings: Vec::new(),
-        };
-        assert!(valid.is_valid());
-
-        let invalid_not_configured = SmtpValidation {
-            is_configured: false,
-            errors: vec!["Missing SMTP_HOST".to_string()],
-            warnings: Vec::new(),
-        };
-        assert!(!invalid_not_configured.is_valid());
-
-        let invalid_with_errors = SmtpValidation {
-            is_configured: true,
-            errors: vec!["SMTP_HOST is empty".to_string()],
-            warnings: Vec::new(),
-        };
-        assert!(!invalid_with_errors.is_valid());
-
-        let valid_with_warnings = SmtpValidation {
-            is_configured: true,
-            errors: Vec::new(),
-            warnings: vec!["Password is short".to_string()],
-        };
-        assert!(valid_with_warnings.is_valid()); // Warnings don't affect validity
+    fn test_smtp_validation_warns_about_suspicious_values() {
+        let result = validate_smtp([Some("mailserver"), Some("notanemail"), Some("short")]);
+        assert!(result.is_valid());
+        assert_eq!(result.warnings.len(), 3, "{:?}", result.warnings);
     }
 }

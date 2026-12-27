@@ -146,13 +146,3 @@ fn labeled_textarea(
             }),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_contact_component_signature() {
-        let _: fn() -> _ = component;
-    }
-}

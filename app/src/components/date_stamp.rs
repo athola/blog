@@ -1,9 +1,8 @@
 //! DateStamp: newspaper-stamp tile with mono kicker, serif day numeral,
 //! and 2px accent left rail.
 //!
-//! Three sizes: Featured (48px day, used for the homepage hero post),
-//! Default (32px day, used for post-list rows and archive), and Compact
-//! (24px day, used in the home notes strip).
+//! Two sizes: Featured (48px day, used for the homepage hero post) and
+//! Default (32px day, used for post-list rows and archive).
 //!
 //! Pattern borrowed from blog.fsck.com (see docs/design-decisions.md and
 //! docs/specification.md §5.3).
@@ -20,11 +19,6 @@ pub enum DateStampSize {
     Featured,
     /// Default, for post-list rows on home and archive.
     Default,
-    /// Compact, for tight spaces. Spec'd for the home notes strip but
-    /// currently the notes strip uses inline rows. Kept for the explicit
-    /// spec contract and future use.
-    #[allow(dead_code)]
-    Compact,
 }
 
 impl DateStampSize {
@@ -36,16 +30,15 @@ impl DateStampSize {
             DateStampSize::Default => {
                 "font-display text-3xl font-medium leading-none tracking-tight text-ink"
             }
-            DateStampSize::Compact => {
-                "font-display text-2xl font-medium leading-none tracking-tight text-ink"
-            }
         }
     }
 
     fn kicker_class(self) -> &'static str {
         match self {
             DateStampSize::Featured => "font-mono text-xs uppercase tracking-[0.08em] text-ink-3",
-            _ => "font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3",
+            DateStampSize::Default => {
+                "font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3"
+            }
         }
     }
 }
@@ -72,27 +65,62 @@ pub fn component(
         ))
 }
 
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// Splits an ISO date or timestamp into (year, month name, day without a
+/// leading zero). Returns `None` for anything else.
+pub fn parse_iso_date(raw: &str) -> Option<(&str, &'static str, &str)> {
+    let date = raw.split('T').next()?;
+    let [year, month, day] = date.split('-').collect::<Vec<_>>().try_into().ok()?;
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if year.len() != 4 || month.len() != 2 || !matches!(day.len(), 1 | 2) {
+        return None;
+    }
+    if !digits(year) || !digits(day) {
+        return None;
+    }
+    let month = MONTHS.get(month.parse::<usize>().ok()?.checked_sub(1)?)?;
+    Some((year, month, day.trim_start_matches('0')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_date_stamp_structure() {
-        let _: fn(String, String, String, DateStampSize) -> _ = component;
-    }
-
-    #[test]
-    fn test_date_stamp_size_variants_distinct() {
-        assert_ne!(DateStampSize::Featured, DateStampSize::Default);
-        assert_ne!(DateStampSize::Default, DateStampSize::Compact);
-        assert_ne!(DateStampSize::Featured, DateStampSize::Compact);
-    }
-
-    #[test]
-    fn test_date_stamp_size_classes_distinct() {
-        assert_ne!(
-            DateStampSize::Featured.day_class(),
-            DateStampSize::Default.day_class()
+    fn parse_iso_date_accepts_dates_and_timestamps() {
+        assert_eq!(parse_iso_date("2026-04-29"), Some(("2026", "April", "29")));
+        assert_eq!(
+            parse_iso_date("2026-12-01T12:00:00Z"),
+            Some(("2026", "December", "1"))
         );
+    }
+
+    #[test]
+    fn parse_iso_date_rejects_other_shapes() {
+        for raw in [
+            "",
+            "yesterday",
+            "Apr 9, 2026",
+            "2026-13-01",
+            "2026-00-01",
+            "26-04-29",
+            "2026-04-",
+        ] {
+            assert_eq!(parse_iso_date(raw), None, "{raw}");
+        }
     }
 }

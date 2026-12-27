@@ -106,53 +106,19 @@ fn parse_date_pieces(created_at: &str, featured: bool) -> (String, String, Strin
         "POSTED".to_string()
     };
 
-    let date_part = created_at.split('T').next().unwrap_or(created_at);
-    let parts: Vec<&str> = date_part.split('-').collect();
-    // Only accept ISO-shaped YYYY-MM-DD where YYYY is 4 digits, MM is a known
-    // month, and DD is 1-2 digits. Otherwise fall through to the safe default.
-    if parts.len() == 3
-        && parts[0].len() == 4
-        && parts[0].chars().all(|c| c.is_ascii_digit())
-        && parts[2].chars().all(|c| c.is_ascii_digit())
-        && !parts[2].is_empty()
-        && parts[2].len() <= 2
-        && month_abbr(parts[1]).is_some()
-    {
-        let year = parts[0];
-        let month_name = month_abbr(parts[1]).unwrap();
-        let day = parts[2].trim_start_matches('0').to_string();
-        (kicker, day, format!("{} {}", month_name, year))
-    } else {
-        (kicker, "·".to_string(), created_at.to_string())
-    }
-}
-
-fn month_abbr(month_num: &str) -> Option<&'static str> {
-    match month_num {
-        "01" => Some("JAN"),
-        "02" => Some("FEB"),
-        "03" => Some("MAR"),
-        "04" => Some("APR"),
-        "05" => Some("MAY"),
-        "06" => Some("JUN"),
-        "07" => Some("JUL"),
-        "08" => Some("AUG"),
-        "09" => Some("SEP"),
-        "10" => Some("OCT"),
-        "11" => Some("NOV"),
-        "12" => Some("DEC"),
-        _ => None,
+    match date_stamp::parse_iso_date(created_at) {
+        Some((year, month, day)) => (
+            kicker,
+            day.to_string(),
+            format!("{} {year}", month[..3].to_uppercase()),
+        ),
+        None => (kicker, "·".to_string(), created_at.to_string()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_post_list_row_structure() {
-        let _: fn(Post, PostListSize, bool) -> _ = component;
-    }
 
     #[test]
     fn test_parse_date_iso_basic() {

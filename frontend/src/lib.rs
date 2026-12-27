@@ -18,15 +18,3 @@ pub fn hydrate() {
 
     leptos::mount::hydrate_body(component);
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    /// Smoke-test that `console_log` initialization is callable in tests.
-    ///
-    /// This may return `Err` if a logger was already installed by another test;
-    /// we only require that this call does not panic.
-    fn test_console_log_initialization() {
-        let _ = console_log::init_with_level(log::Level::Debug);
-    }
-}

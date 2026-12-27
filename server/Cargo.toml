@@ -39,7 +39,6 @@ tower-http = { version = "0.6.8", features = [
     "compression-deflate",
     "compression-gzip",
     "compression-zstd",
-    "cors",
     "fs",
     "trace",
 ] }
@@ -47,7 +46,5 @@ tracing.workspace = true
 tracing-subscriber = "0.3.22"
 
 [dev-dependencies]
-assert_matches = "1.5.0"
-mockall = "0.14.0"
+reqwest.workspace = true
 serial_test = "3.4"
-tokio-test = "0.4.4"

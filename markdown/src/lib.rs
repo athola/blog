@@ -277,4 +277,11 @@ mod tests {
         assert!(html.contains("<strong>bold</strong>"), "got: {html}");
         assert!(html.contains("<em>italic</em>"), "got: {html}");
     }
+
+    #[test]
+    fn test_process_markdown_centers_images() {
+        let html = process_markdown("![alt](photo.png)").unwrap();
+        assert!(html.contains("justify-content: center"), "got: {html}");
+        assert!(html.contains("photo.png"), "got: {html}");
+    }
 }

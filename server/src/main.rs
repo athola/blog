@@ -8,7 +8,6 @@
 mod redirect;
 mod security;
 mod utils;
-pub mod validation;
 
 use app::{component, shell, types::AppState};
 use axum::{
@@ -43,6 +42,26 @@ use tower_http::trace::TraceLayer;
 use utils::{
     atom_handler, connect, random_handler, raw_markdown_handler, rss_handler, sitemap_handler,
 };
+
+/// Server functions that used to live at the site root, and where they moved.
+/// Page routes on the same paths keep serving GET.
+const MOVED_ENDPOINTS: [(&str, &str); 7] = [
+    ("/posts", "/api/posts"),
+    ("/tags", "/api/tags"),
+    ("/post", "/api/post"),
+    ("/increment_views", "/api/increment_views"),
+    ("/contact", "/api/contact"),
+    ("/references", "/api/references"),
+    ("/api/activities/create", "/api/activities"),
+];
+
+fn moved_endpoints() -> Router<AppState> {
+    MOVED_ENDPOINTS
+        .into_iter()
+        .fold(Router::new(), |router, (from, to)| {
+            router.route(from, any(move || async move { Redirect::temporary(to) }))
+        })
+}
 
 fn choose_site_addr(
     config_addr: SocketAddr,
@@ -152,17 +171,12 @@ async fn main() {
 
     // Determine the path to the Leptos configuration file (`Cargo.toml`).
     let config_path = std::env::var("LEPTOS_CONFIG_PATH").unwrap_or_else(|_| {
-        let possible_paths = vec![
-            "../Cargo.toml".to_string(),    // Common for `server` crate
-            "Cargo.toml".to_string(),       // When running from root
-            "./Cargo.toml".to_string(),     // Explicit current directory
-            "../../Cargo.toml".to_string(), // When running from `target/debug`
-        ];
-        // Find the first existing Cargo.toml, otherwise default.
-        possible_paths
+        // From the `server` crate, the workspace root, or `target/debug`.
+        ["../Cargo.toml", "Cargo.toml", "../../Cargo.toml"]
             .into_iter()
             .find(|path| std::path::Path::new(path).exists())
-            .unwrap_or_else(|| "../Cargo.toml".to_string())
+            .unwrap_or("../Cargo.toml")
+            .to_string()
     });
 
     let Ok(conf) = get_configuration(Some(&config_path)) else {
@@ -270,42 +284,16 @@ async fn main() {
                         },
                     )
                     // Define additional API and utility routes.
-                    // Backward-compatible redirects (older server-fn endpoints).
-                    .route(
-                        "/posts",
-                        any(|| async { Redirect::temporary("/api/posts") }),
-                    )
-                    .route("/tags", any(|| async { Redirect::temporary("/api/tags") }))
-                    .route("/post", any(|| async { Redirect::temporary("/api/post") }))
-                    .route(
-                        "/increment_views",
-                        any(|| async { Redirect::temporary("/api/increment_views") }),
-                    )
-                    .route(
-                        "/contact",
-                        any(|| async { Redirect::temporary("/api/contact") }),
-                    )
-                    .route(
-                        "/references",
-                        any(|| async { Redirect::temporary("/api/references") }),
-                    )
-                    .route(
-                        "/api/activities/create",
-                        any(|| async { Redirect::temporary("/api/activities") }),
-                    )
-                    // Sprint 3 (T26): /activity → /notes 301. The route was renamed
-                    // from /activity to /notes; preserve external bookmarks via
-                    // permanent redirect.
+                    .merge(moved_endpoints())
+                    // /activity was renamed to /notes; keep external bookmarks working.
                     .route("/activity", any(|| async { Redirect::permanent("/notes") }))
                     .route("/health", get(health_handler))
                     .route("/rss", get(rss_handler))
                     .route("/rss.xml", get(rss_handler))
-                    // Sprint 3: canonical /feed/* aliases (T27).
                     .route("/feed/rss.xml", get(rss_handler))
                     .route("/feed/feed.xml", get(atom_handler))
-                    // Sprint 3: /random stumble redirect (T24).
                     .route("/random", get(random_handler))
-                    // Sprint 3: raw markdown alternate (T25). Axum 0.8 disallows
+                    // Axum 0.8 disallows
                     // mixing a literal extension with a path parameter in the
                     // same segment, so the .md slug source lives at
                     // /post/{slug}/raw.md instead of /post/{slug}.md.

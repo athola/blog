@@ -85,9 +85,6 @@ where
 
 /// Escapes HTML metacharacters so untrusted text can be safely interpolated
 /// into HTML output or SurrealDB query strings.
-///
-/// Canonical implementation shared by the `app` crate's server functions and
-/// the `server` crate's validation module (previously copy-pasted in both).
 #[must_use]
 pub fn sanitize_html(input: &str) -> String {
     let mut result = String::with_capacity(input.len());
@@ -106,44 +103,32 @@ pub fn sanitize_html(input: &str) -> String {
     result
 }
 
-/// Returns `true` if every character in `s` is allowed in a URL slug:
-/// ASCII alphanumerics, hyphens, and underscores.
-#[must_use]
-pub fn slug_chars_valid(s: &str) -> bool {
-    s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-/// Returns `true` if every character in `s` is allowed in a tag:
-/// ASCII alphanumerics, hyphens, underscores, and spaces.
-#[must_use]
-pub fn tag_chars_valid(s: &str) -> bool {
-    s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ')
-}
-
 /// Returns `true` if `slug` is non-empty, within `max_len` bytes, and contains
-/// only slug-safe characters. Used as a guard before interpolating a slug into
-/// a database query.
+/// only ASCII alphanumerics, hyphens, and underscores. Used as a guard before
+/// a slug reaches a database query.
 #[must_use]
 pub fn is_valid_slug(slug: &str, max_len: usize) -> bool {
-    !slug.is_empty() && slug.len() <= max_len && slug_chars_valid(slug)
+    !slug.is_empty()
+        && slug.len() <= max_len
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 /// Returns `true` if `tag` is non-empty, within `max_len` bytes, and contains
-/// only tag-safe characters.
+/// only ASCII alphanumerics, hyphens, underscores, and spaces.
 #[must_use]
 pub fn is_valid_tag(tag: &str, max_len: usize) -> bool {
-    !tag.is_empty() && tag.len() <= max_len && tag_chars_valid(tag)
+    !tag.is_empty()
+        && tag.len() <= max_len
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' '))
 }
 
 /// Returns `true` if `email` is structurally valid: a single `@`, a 1-64 byte
 /// local part, a dotted domain whose final label (TLD) is at least two
 /// characters, and only standard email characters throughout.
-///
-/// This is the boolean kernel of the email rule; the `server` crate's
-/// `validate_email` performs the same checks but returns granular,
-/// user-facing error messages.
 #[must_use]
 pub fn is_valid_email(email: &str) -> bool {
     let trimmed = email.trim();

@@ -18,11 +18,8 @@ use leptos::{
 };
 use leptos_meta::{Title, TitleProps};
 
-use crate::api::select_activities;
+use crate::api::{ACTIVITIES_PER_PAGE, select_activities};
 use crate::types::Activity;
-
-/// Number of notes per page (matches server-side ACTIVITIES_PER_PAGE).
-const NOTES_PER_PAGE: usize = 10;
 
 /// Renders the /notes route.
 pub fn component() -> impl IntoView {
@@ -38,7 +35,7 @@ pub fn component() -> impl IntoView {
 
     Effect::new(move |_| match page_resource.get() {
         Some(Ok(new_notes)) => {
-            if new_notes.len() < NOTES_PER_PAGE {
+            if new_notes.len() < ACTIVITIES_PER_PAGE {
                 has_more.set(false);
             }
             if !new_notes.is_empty() {
@@ -159,42 +156,4 @@ fn render_note_row(note: Activity) -> impl IntoView {
                 .build(),
         ),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_notes_component_signature() {
-        let _: fn() -> _ = component;
-    }
-
-    #[test]
-    fn test_notes_per_page_constant() {
-        // Must match server-side ACTIVITIES_PER_PAGE in api.rs
-        assert_eq!(NOTES_PER_PAGE, 10);
-    }
-
-    #[test]
-    fn test_notes_select_signature() {
-        use leptos::prelude::ServerFnError;
-        let _check: fn(usize) -> _ = |_page| async {
-            let _result: Result<Vec<Activity>, ServerFnError> = Ok(vec![]);
-            _result
-        };
-    }
-
-    #[test]
-    fn test_note_data_shape() {
-        let note = Activity {
-            content: "Test note".to_string(),
-            tags: vec!["rust".to_string()],
-            source: Some("https://example.com".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(note.content, "Test note");
-        assert!(!note.tags.is_empty());
-        assert!(note.source.is_some());
-    }
 }

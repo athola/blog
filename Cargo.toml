@@ -11,10 +11,7 @@ documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
 edition.workspace = true
-build = "build.rs"
 
-[package.metadata.cargo-udeps.ignore]
-normal = ["getrandom"]
 [workspace]
 resolver = "2"
 members = ["app", "frontend", "markdown", "server", "shared_utils"]
@@ -34,12 +31,6 @@ edition = "2021"
 
 [workspace.dependencies]
 axum = { version = "0.8.7", features = ["macros"] }
-backoff = { version = "0.4", features = ["tokio"] }
-cargo-llvm-cov = "0.6"
-
-# Test reporting dependencies
-cargo-nextest = "0.9"
-cfg-if = "1"
 chrono = "0.4.44"
 leptos = { version = "0.8.15", features = ["rustls", "nightly"], default-features = false }
 leptos_axum = "0.8.7"
@@ -52,9 +43,6 @@ shared_utils = { path = "shared_utils" }
 surrealdb = { version = "3.1.5", default-features = false }
 tokio-retry = "0.3"
 tracing = "0.1"
-
-# Integration test dependencies
-uuid = { version = "1.22", features = ["v4"] }
 
 # The name used by wasm-bindgen/cargo-leptos for the JS wrapper file. It should
 # be the same as the `name` field in the manifest of the `frontend` package. This
@@ -94,12 +82,6 @@ site-addr = "127.0.0.1:3007"
 # The port to use for automatic reload monitoring
 reload-port = 3002
 
-# [Optional] Command to use when running end2end tests. It will run in the end2end dir.
-#   [Windows] for non-WSL use "npx.cmd playwright test"
-#   This binary name can be checked in Powershell with Get-Command npx
-end2end-cmd = "npx playwright test"
-end2end-dir = "end2end"
-
 #  The browserlist query used for optimizing the CSS.
 browserquery = "defaults"
 
@@ -137,25 +119,9 @@ lib-default-features = false
 # Optional. Defaults to "release".
 lib-profile-release = "wasm-release"
 
-[features]
-ci = []
-
-[dependencies]
-
 [dev-dependencies]
-app = { path = "app" }
-chrono = { workspace = true }
-leptos = { workspace = true, features = ["ssr"] }
-lettre = { version = "0.11.19", default-features = false, features = ["builder", "smtp-transport", "rustls-tls", "tokio1", "tokio1-rustls-tls"] }
-markdown = { path = "markdown", default-features = false, features = ["ssr"] }
-reqwest.workspace = true
-serde = { version = "1.0.226", features = ["derive"] }
-serde_json = "1.0"
-surrealdb = { workspace = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
-tokio-retry = { workspace = true }
-tracing = { workspace = true }
-uuid = { workspace = true }
+surrealdb = { workspace = true, features = ["kv-mem"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 # Defines a size-optimized profile for the WASM bundle in release mode
 [profile.wasm-release]
@@ -168,20 +134,3 @@ codegen-units = 1
 inherits = "release"
 opt-level = 2
 lto = "thin"
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)', 'cfg(feature, values("ci"))'] }
-
-# SurrealDB migration test suite
-
-[[test]]
-name = "migration_core_tests"
-path = "tests/migration_core_tests.rs"
-
-[[test]]
-name = "schema_evolution_tests"
-path = "tests/schema_evolution_tests.rs"
-
-[[test]]
-name = "activity_feed_tests"
-path = "tests/activity_feed_tests.rs"

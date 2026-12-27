@@ -51,7 +51,6 @@ fn build_css_href(output_name: &str, hash_files: bool, hash_content: Option<&str
         {
             return format!("/pkg/{output_name}.{css_hash}.css");
         }
-        #[cfg(feature = "ssr")]
         if hash_content.is_some() {
             tracing::warn!(
                 "Hash file was read but contains no 'css:' entry, falling back to unhashed CSS"
@@ -137,7 +136,6 @@ pub fn shell(options: Arc<LeptosOptions>) -> impl IntoView {
                 .content("width=device-width, initial-scale=1"),
             // Pre-paint theme attribute setter: runs before stylesheet loads
             script().inner_html(theme_prepaint),
-            // AutoReload(AutoReloadProps::builder().options(options.clone()).build()),
             HydrationScripts(HydrationScriptsProps::builder().options(options).build()),
             MetaTags(),
             Stylesheet(
@@ -248,19 +246,6 @@ mod tests {
     }
 
     #[test]
-    /// Verify that core component functions (`shell`, `component`) exist with correct signatures.
-    fn test_component_function_signatures() {
-        // Ensure function signatures compile and are callable.
-        let _shell_fn: fn(Arc<LeptosOptions>) -> _ = shell;
-        let _component_fn: fn() -> _ = component;
-
-        // Test that LeptosOptions can be created and has expected default values.
-        let options = LeptosOptions::builder().output_name("blog").build();
-        assert_eq!(options.site_addr.port(), 3000); // Check default port.
-        assert_eq!(options.site_addr.ip().to_string(), "127.0.0.1"); // Check default IP.
-    }
-
-    #[test]
     fn build_css_href_returns_unhashed_when_disabled() {
         let href = build_css_href("blog", false, None);
         assert_eq!(href, "/pkg/blog.css");
@@ -318,27 +303,5 @@ mod tests {
         let content = "css: some_hash\n";
         let href = build_css_href("blog", false, Some(content));
         assert_eq!(href, "/pkg/blog.css");
-    }
-
-    #[cfg(feature = "ssr")]
-    #[test]
-    /// Confirm that server function signatures remain consistent after retry implementation.
-    fn test_server_functions_integration() {
-        use crate::api::*;
-
-        // Verify server function signatures are unchanged by retry logic.
-        let _posts_fn: fn(Vec<String>) -> _ = select_posts;
-        let _tags_fn: fn() -> _ = select_tags;
-        let _post_fn: fn(String) -> _ = select_post;
-        let _views_fn: fn(String) -> _ = increment_views;
-        let _contact_fn: fn(ContactRequest) -> _ = contact;
-        let _refs_fn: fn() -> _ = select_references;
-
-        // Ensure a ContactRequest can be created with expected default field values.
-        let request = ContactRequest::default();
-        assert_eq!(request.name, "");
-        assert_eq!(request.email, "");
-        assert_eq!(request.subject, "");
-        assert_eq!(request.message, "");
     }
 }

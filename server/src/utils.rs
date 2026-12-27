@@ -14,7 +14,7 @@
 
 use app::types::{AppState, Author, Post};
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use chrono::DateTime;
 use core::fmt::Write as _;
@@ -73,6 +73,23 @@ fn build_response(body: String, content_type: &str, status: StatusCode) -> Respo
     }
 }
 
+/// Plain-text response for errors.
+fn text_response(message: impl Into<String>, status: StatusCode) -> Response<String> {
+    build_response(message.into(), "text/plain; charset=utf-8", status)
+}
+
+/// Reads a username and password, trying each variable name in order. `None`
+/// unless both are set and non-empty.
+fn env_credentials(user_vars: &[&str], password_vars: &[&str]) -> Option<(String, String)> {
+    let first_set = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| env::var(name).ok())
+            .filter(|value| !value.is_empty())
+    };
+    Some((first_set(user_vars)?, first_set(password_vars)?))
+}
+
 /// Establishes and authenticates a connection to SurrealDB.
 ///
 /// This function retrieves connection details and credentials from environment variables.
@@ -122,10 +139,10 @@ pub async fn connect() -> Result<Surreal<Client>, surrealdb::Error> {
         (default_protocol, default_host)
     };
 
-    let username = env::var("SURREAL_ROOT_USER").unwrap_or_default();
-    let password = env::var("SURREAL_ROOT_PASS").unwrap_or_default();
-
-    if username.is_empty() && password.is_empty() {
+    let root_unset = ["SURREAL_ROOT_USER", "SURREAL_ROOT_PASS"]
+        .iter()
+        .all(|name| env::var(name).unwrap_or_default().is_empty());
+    if root_unset {
         let allow_anonymous = env::var("SURREAL_ALLOW_ANONYMOUS")
             .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
             .unwrap_or(false);
@@ -147,33 +164,16 @@ pub async fn connect() -> Result<Surreal<Client>, surrealdb::Error> {
             );
         }
     }
-    let namespace_username = env::var("SURREAL_NAMESPACE_USER")
-        .ok()
-        .filter(|s| !s.is_empty());
-    let namespace_password = env::var("SURREAL_NAMESPACE_PASS").ok();
-    let database_username = env::var("SURREAL_USERNAME")
-        .or_else(|_| env::var("SURREAL_USER"))
-        .ok()
-        .filter(|s| !s.is_empty());
-    let database_password = env::var("SURREAL_PASSWORD")
-        .or_else(|_| env::var("SURREAL_PASS"))
-        .ok();
     let ns = env::var("SURREAL_NS").unwrap_or_else(|_| "rustblog".to_owned());
     let db_name = env::var("SURREAL_DB").unwrap_or_else(|_| "rustblog".to_owned());
 
-    let root_credentials = if !username.is_empty() && !password.is_empty() {
-        Some((username.clone(), password.clone()))
-    } else {
-        None
-    };
-    let namespace_credentials = match (namespace_username.clone(), namespace_password.clone()) {
-        (Some(user), Some(pass)) if !pass.is_empty() => Some((user, pass)),
-        _ => None,
-    };
-    let database_credentials = match (database_username.clone(), database_password.clone()) {
-        (Some(user), Some(pass)) if !pass.is_empty() => Some((user, pass)),
-        _ => None,
-    };
+    let root_credentials = env_credentials(&["SURREAL_ROOT_USER"], &["SURREAL_ROOT_PASS"]);
+    let namespace_credentials =
+        env_credentials(&["SURREAL_NAMESPACE_USER"], &["SURREAL_NAMESPACE_PASS"]);
+    let database_credentials = env_credentials(
+        &["SURREAL_USERNAME", "SURREAL_USER"],
+        &["SURREAL_PASSWORD", "SURREAL_PASS"],
+    );
 
     let retry_strategy = ExponentialBackoff::from_millis(100)
         .max_delay(Duration::from_secs(5))
@@ -359,13 +359,30 @@ pub async fn rss_handler(State(state): State<AppState>) -> Response<String> {
         Ok(rss) => build_response(rss, "application/rss+xml", StatusCode::OK),
         Err(err) => {
             error!(?err, "Failed to generate RSS feed");
-            build_response(
-                "Failed to generate RSS feed".to_string(),
-                "text/plain; charset=utf-8",
+            text_response(
+                "Failed to generate RSS feed",
                 StatusCode::INTERNAL_SERVER_ERROR,
             )
         }
     }
+}
+
+/// Fetches published posts, newest first, at most `limit` if given.
+async fn published_posts(
+    db: &Surreal<Client>,
+    limit: Option<usize>,
+) -> Result<Vec<Post>, ServerFnError> {
+    let limit = limit.map_or_else(String::new, |n| format!(" LIMIT {n}"));
+    let query = format!(
+        "SELECT *, author.* FROM post WHERE is_published = true ORDER BY created_at DESC{limit};"
+    );
+    retry_async("published_posts_query", RetryConfig::default(), || async {
+        db.query(&query).await
+    })
+    .await
+    .map_err(|e| ServerFnError::<NoCustomError>::ServerError(e.to_string()))?
+    .take(0)
+    .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))
 }
 
 /// Generates the RSS feed XML by fetching published posts from the database.
@@ -383,21 +400,7 @@ pub async fn rss_handler(State(state): State<AppState>) -> Response<String> {
 /// A `Result` containing the RSS XML as a `String` on success, or a
 /// `ServerFnError` if database query or post processing fails.
 pub async fn generate_rss(db: &Surreal<Client>) -> Result<String, ServerFnError> {
-    let query_str =
-        "SELECT *, author.* from post WHERE is_published = true ORDER BY created_at DESC;";
-    let query_result = retry_async("generate_rss_query", RetryConfig::default(), || async {
-        db.query(query_str).await
-    })
-    .await;
-
-    let mut query = match query_result {
-        Ok(q) => q,
-        Err(e) => return Err(ServerFnError::<NoCustomError>::ServerError(e.to_string())),
-    };
-
-    let mut posts = query
-        .take::<Vec<Post>>(0)
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {}", e)))?;
+    let mut posts = published_posts(db, None).await?;
     for post in &mut posts {
         let post_id = format!("{:?}", post.id);
         let raw_created_at = mem::take(&mut post.created_at);
@@ -501,30 +504,11 @@ pub async fn sitemap_handler(State(state): State<AppState>) -> Response<String> 
     })
     .await;
 
-    let mut query = match query_result {
-        Ok(result) => result,
-        Err(err) => {
-            error!(?err, "Failed to fetch sitemap posts from database");
-            return build_response(
-                "Failed to build sitemap".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
-        }
-    };
-
-    let posts = match query.take::<Vec<Post>>(0) {
+    let posts = match query_result.and_then(|mut result| result.take::<Vec<Post>>(0)) {
         Ok(posts) => posts,
         Err(err) => {
-            error!(
-                ?err,
-                "Failed to deserialize sitemap posts from database response"
-            );
-            return build_response(
-                "Failed to build sitemap".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
+            error!(?err, "Failed to fetch sitemap posts from database");
+            return text_response("Failed to build sitemap", StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
 
@@ -536,9 +520,7 @@ pub async fn sitemap_handler(State(state): State<AppState>) -> Response<String> 
     );
 
     // Define static URLs to be included in the sitemap.
-    // /archive, /notes, /about, /colophon land in this PR's IA refresh; without
-    // them the new routes are unreachable from search-engine crawls.
-    let static_urls = vec![
+    let static_urls = [
         ("https://alexthola.com/", "daily", "0.9"),
         ("https://alexthola.com/archive", "weekly", "0.7"),
         ("https://alexthola.com/notes", "daily", "0.7"),
@@ -550,76 +532,28 @@ pub async fn sitemap_handler(State(state): State<AppState>) -> Response<String> 
         ("https://alexthola.com/sitemap.xml", "monthly", "0.5"),
     ];
 
-    // Write static URLs to the sitemap XML.
+    // Writing to a String cannot fail, so the results of `write!` are ignored.
     for (url, freq, priority) in static_urls {
-        sitemap.push_str("<url>\n");
-        if let Err(err) = writeln!(sitemap, "<loc>{url}</loc>") {
-            error!(?err, url, "Failed to write sitemap static URL");
-            return build_response(
-                "Failed to build sitemap".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
-        }
-        if let Err(err) = writeln!(sitemap, "<changefreq>{freq}</changefreq>") {
-            error!(?err, url, "Failed to write sitemap static changefreq");
-            return build_response(
-                "Failed to build sitemap".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
-        }
-        if let Err(err) = writeln!(sitemap, "<priority>{priority}</priority>") {
-            error!(?err, url, "Failed to write sitemap static priority");
-            return build_response(
-                "Failed to build sitemap".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
-        }
-        sitemap.push_str("</url>\n");
+        let _ = write!(
+            sitemap,
+            "<url>\n<loc>{url}</loc>\n<changefreq>{freq}</changefreq>\n<priority>{priority}</priority>\n</url>\n"
+        );
     }
-
-    // Write dynamic post URLs to the sitemap XML.
     for post in posts {
         let Some(slug) = post.slug.as_deref() else {
             warn!("Skipping sitemap entry for post without a slug");
             continue;
         };
-
-        let escaped_slug = escape_xml(slug);
-        let escaped_date = escape_xml(&post.created_at);
-        sitemap.push_str("<url>\n");
-        if let Err(err) = writeln!(
+        let _ = write!(
             sitemap,
-            "<loc>https://alexthola.com/post/{escaped_slug}</loc>"
-        ) {
-            error!(?err, slug, "Failed to write sitemap dynamic URL");
-            return build_response(
-                "Failed to build sitemap".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
-        }
-        sitemap.push_str("<changefreq>monthly</changefreq>\n");
-        sitemap.push_str("<priority>1.0</priority>\n");
-        if let Err(err) = writeln!(sitemap, "<lastmod>{escaped_date}</lastmod>") {
-            error!(?err, slug, "Failed to write sitemap last modified date");
-            return build_response(
-                "Failed to build sitemap".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
-        }
-        sitemap.push_str("</url>\n");
+            "<url>\n<loc>https://alexthola.com/post/{}</loc>\n<changefreq>monthly</changefreq>\n<priority>1.0</priority>\n<lastmod>{}</lastmod>\n</url>\n",
+            escape_xml(slug),
+            escape_xml(&post.created_at)
+        );
     }
     sitemap.push_str("</urlset>");
     build_response(sitemap, "application/xml", StatusCode::OK)
 }
-
-// ─────────────────────────────────────────────────────────────────────
-// Sprint 3 (T24-T27): Atom feed, /random, /post/:slug/raw.md, redirects.
-// ─────────────────────────────────────────────────────────────────────
 
 /// Handles GET /feed/feed.xml: Atom 1.0 feed.
 ///
@@ -633,9 +567,8 @@ pub async fn atom_handler(State(state): State<AppState>) -> Response<String> {
         Ok(atom) => build_response(atom, "application/atom+xml; charset=utf-8", StatusCode::OK),
         Err(err) => {
             error!(?err, "Failed to generate Atom feed");
-            build_response(
-                "Failed to generate Atom feed".to_string(),
-                "text/plain; charset=utf-8",
+            text_response(
+                "Failed to generate Atom feed",
                 StatusCode::INTERNAL_SERVER_ERROR,
             )
         }
@@ -644,21 +577,7 @@ pub async fn atom_handler(State(state): State<AppState>) -> Response<String> {
 
 /// Generates the Atom feed XML from published posts.
 pub async fn generate_atom(db: &Surreal<Client>) -> Result<String, ServerFnError> {
-    let query_str =
-        "SELECT *, author.* from post WHERE is_published = true ORDER BY created_at DESC LIMIT 50;";
-    let query_result = retry_async("generate_atom_query", RetryConfig::default(), || async {
-        db.query(query_str).await
-    })
-    .await;
-
-    let mut query = match query_result {
-        Ok(q) => q,
-        Err(e) => return Err(ServerFnError::<NoCustomError>::ServerError(e.to_string())),
-    };
-
-    let posts = query
-        .take::<Vec<Post>>(0)
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))?;
+    let posts = published_posts(db, Some(50)).await?;
 
     // Per Atom 1.0 §4.2.15, feed-level <updated> reflects the most recent
     // meaningful modification. Use max(updated_at) across entries, not the
@@ -764,53 +683,30 @@ pub async fn random_handler(State(state): State<AppState>) -> Response<String> {
     })
     .await;
 
-    let mut query = match query_result {
-        Ok(q) => q,
-        Err(e) => {
-            error!(?e, "random_handler: query failed");
-            return build_response(
-                "No posts available".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::SERVICE_UNAVAILABLE,
-            );
-        }
-    };
-
-    let row: Option<SlugOnly> = match query.take(0) {
+    let row = match query_result.and_then(|mut result| result.take::<Option<SlugOnly>>(0)) {
         Ok(row) => row,
         Err(e) => {
-            error!(?e, "random_handler: deserialize failed");
-            return build_response(
-                "No posts available".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::SERVICE_UNAVAILABLE,
-            );
+            error!(?e, "random_handler: query failed");
+            return text_response("No posts available", StatusCode::SERVICE_UNAVAILABLE);
         }
     };
 
-    let slug = match row.and_then(|r| r.slug) {
-        Some(s) if !s.is_empty() => s,
-        _ => {
-            return build_response(
-                "No published posts to stumble through".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::NOT_FOUND,
-            );
-        }
+    let Some(slug) = row.and_then(|r| r.slug).filter(|slug| !slug.is_empty()) else {
+        return text_response(
+            "No published posts to stumble through",
+            StatusCode::NOT_FOUND,
+        );
     };
 
     let target = format!("/post/{slug}");
-    let mut response = Response::new(format!("Redirecting to {target}"));
-    *response.status_mut() = StatusCode::FOUND;
+    let mut response = text_response(format!("Redirecting to {target}"), StatusCode::FOUND);
     if let Ok(location) = target.parse() {
         response.headers_mut().insert("Location", location);
     }
-    if let Ok(cache) = "public, max-age=60".parse() {
-        response.headers_mut().insert("Cache-Control", cache);
-    }
-    if let Ok(ct) = "text/plain; charset=utf-8".parse() {
-        response.headers_mut().insert("Content-Type", ct);
-    }
+    response.headers_mut().insert(
+        "Cache-Control",
+        HeaderValue::from_static("public, max-age=60"),
+    );
     response
 }
 
@@ -821,14 +717,6 @@ pub async fn raw_markdown_handler(
     Path(slug): Path<String>,
     State(state): State<AppState>,
 ) -> Response<String> {
-    if slug.is_empty() {
-        return build_response(
-            "missing slug".to_string(),
-            "text/plain; charset=utf-8",
-            StatusCode::BAD_REQUEST,
-        );
-    }
-
     #[derive(Deserialize, SurrealValue)]
     struct BodyOnly {
         body: String,
@@ -839,32 +727,16 @@ pub async fn raw_markdown_handler(
 
     let query_result = retry_async("raw_markdown_query", RetryConfig::default(), || async {
         db.query("SELECT body FROM post WHERE slug = $slug AND is_published = true LIMIT 1;")
-            .bind(("slug", slug.to_string()))
+            .bind(("slug", slug.clone()))
             .await
     })
     .await;
 
-    let mut query = match query_result {
-        Ok(q) => q,
-        Err(e) => {
-            error!(?e, "raw_markdown_handler: query failed");
-            return build_response(
-                "Failed to fetch post".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
-        }
-    };
-
-    let row: Option<BodyOnly> = match query.take(0) {
+    let row = match query_result.and_then(|mut result| result.take::<Option<BodyOnly>>(0)) {
         Ok(row) => row,
         Err(e) => {
-            error!(?e, "raw_markdown_handler: deserialize failed");
-            return build_response(
-                "Failed to fetch post".to_string(),
-                "text/plain; charset=utf-8",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
+            error!(?e, "raw_markdown_handler: query failed");
+            return text_response("Failed to fetch post", StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
 
@@ -872,11 +744,7 @@ pub async fn raw_markdown_handler(
         Some(BodyOnly { body }) => {
             build_response(body, "text/markdown; charset=utf-8", StatusCode::OK)
         }
-        None => build_response(
-            format!("Post '{slug}' not found"),
-            "text/plain; charset=utf-8",
-            StatusCode::NOT_FOUND,
-        ),
+        None => text_response(format!("Post '{slug}' not found"), StatusCode::NOT_FOUND),
     }
 }
 
@@ -912,15 +780,9 @@ mod tests {
         assert_eq!(host, "10.0.0.1:8000");
     }
 
-    // ─────────────────────────────────────────────────────────────────
-    // Sprint 3 (T24-T27): invariant-encoding tests for new feed/route
-    // helpers. These guard the XSS-prevention contract for feed output.
-    // ─────────────────────────────────────────────────────────────────
-
     /// GIVEN a string containing every XML metacharacter
     /// WHEN escape_xml is applied
     /// THEN every metacharacter is replaced by its named entity.
-    /// Catches partial-escape regressions in the table at line 491.
     #[test]
     fn escape_xml_replaces_all_five_metacharacters() {
         let input = "<>&\"'";

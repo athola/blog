@@ -191,13 +191,3 @@ pub fn component() -> impl IntoView {
         ),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_home_component_signature() {
-        let _: fn() -> _ = component;
-    }
-}

@@ -174,11 +174,6 @@ mod tests {
     }
 
     #[test]
-    fn test_archive_component_signature() {
-        let _: fn() -> _ = component;
-    }
-
-    #[test]
     fn test_group_by_year_separates() {
         let posts = vec![
             mk_post("a", 2026, 4, 1),

@@ -83,13 +83,3 @@ fn footer_column(title: &'static str, links: Vec<(&'static str, &'static str)>) 
         ),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_footer_structure() {
-        let _: fn() -> _ = component;
-    }
-}

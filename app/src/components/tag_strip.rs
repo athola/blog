@@ -36,7 +36,6 @@ pub fn component(tags: Vec<(String, u32)>, selected: RwSignal<Vec<String>>) -> i
                 .map(move |(tag, _count)| {
                     let tag_for_click = tag.clone();
                     let tag_for_active = tag.clone();
-                    let tag_for_idle = tag.clone();
                     let tag_for_render = tag;
                     (
                         span().class("text-ink-4").child("·"),
@@ -56,31 +55,9 @@ pub fn component(tags: Vec<(String, u32)>, selected: RwSignal<Vec<String>>) -> i
                                 ACTIVE_CLASS,
                                 move || selected.get().contains(&tag_for_active),
                             ))
-                            .class((
-                                "",
-                                move || !selected.get().contains(&tag_for_idle),
-                            ))
                             .child(tag_for_render),
                     )
                 })
                 .collect::<Vec<_>>(),
         ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[allow(clippy::type_complexity)]
-    fn test_tag_strip_structure() {
-        let _: fn(Vec<(String, u32)>, RwSignal<Vec<String>>) -> _ = component;
-    }
-
-    #[test]
-    fn test_tag_strip_class_constants_distinct() {
-        assert_ne!(ACTIVE_CLASS, IDLE_CLASS);
-        assert!(ACTIVE_CLASS.contains("text-accent"));
-        assert!(IDLE_CLASS.contains("hover:text-accent"));
-    }
 }

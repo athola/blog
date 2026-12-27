@@ -30,13 +30,3 @@ pub fn component() -> impl IntoView {
         }))
         .build())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_nameplate_component_structure() {
-        let _: fn() -> _ = component;
-    }
-}

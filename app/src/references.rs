@@ -133,11 +133,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_references_component_signature() {
-        let _: fn() -> _ = component;
-    }
-
-    #[test]
     fn test_pct_to_bars_zero() {
         assert_eq!(pct_to_bars(0), "▱▱▱▱▱▱▱▱▱▱");
     }

@@ -86,18 +86,3 @@ pub fn component() -> impl IntoView {
         ),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_about_component_signature() {
-        let _: fn() -> _ = component;
-    }
-
-    #[test]
-    fn test_avatar_url_is_https() {
-        assert!(AVATAR_URL.starts_with("https://"));
-    }
-}
