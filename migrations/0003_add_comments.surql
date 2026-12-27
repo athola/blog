@@ -22,6 +22,8 @@ DEFINE FIELD OVERWRITE updated_at ON comment TYPE datetime VALUE time::now();
 
 -- Add comment count to post table
 DEFINE FIELD OVERWRITE comment_count ON post TYPE int DEFAULT 0;
+-- DEFAULT only applies on create; without this, older posts fail validation on every update.
+UPDATE post SET comment_count = 0 WHERE comment_count = NONE;
 
 -- Event to update comment count when comments are added/removed
 DEFINE EVENT OVERWRITE update_post_comment_count ON TABLE comment
