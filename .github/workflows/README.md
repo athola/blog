@@ -35,18 +35,23 @@ This directory contains GitHub Actions workflows that automate various CI/CD tas
 
 ### 3. `rust.yml`
 
-**Purpose**: Comprehensive Rust testing and validation.
+**Purpose**: Build, all tests (including migrations and server integration), coverage, clippy, audit and WASM size check.
 
-**Triggers**:
-- Pull requests
-- Pushes to main branches
+**Triggers**: Pull requests and pushes to master that touch code or build configuration.
 
-### 4. `deploy.yml`
+### 4. `migrations.yml`
 
-**Purpose**: Handles deployment to production.
+**Purpose**: Validates `.surql` syntax and runs the migration tests when a migration changes.
 
-**Triggers**:
-- Push to master branch
+### 5. `deploy.yml`
+
+**Purpose**: Deploys to production after its upstream workflows complete on master.
+
+### 6. Others
+
+- `secrets-scan.yml`: scans for committed secrets
+- `pr-size-check.yml`: reports oversized pull requests
+- `claude.yml`, `claude-code-review.yml`: Claude assistant and automated review
 
 ## How the Workflows Prevent Deployment Issues
 

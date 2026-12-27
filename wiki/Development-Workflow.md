@@ -22,15 +22,15 @@ The `Makefile` automates most development tasks.
 ### Running Checks and Tests
 
 -   **`make validate`**: Runs all quality checks: formatting, linting, tests, and security scans. Run before committing any changes.
--   **`make test`**: Runs the full test suite, including unit and integration tests.
--   **`make test-unit`**: Runs only the fast unit tests.
+-   **`make test`**: Runs every test. Server integration tests need the `surreal` CLI on `PATH` and are skipped without it.
+-   **`make test-migrations`** / **`make test-server-integration`**: Run one integration suite. See [`tests/README.md`](../tests/README.md).
 -   **`make test-coverage`**: Calculates and displays test coverage.
 
 ### Managing the Database
 
--   **`make init-db`**: Initializes a clean database with the latest schema.
--   **`make reset-db`**: **Deletes all data** and restarts the database container for a fresh start.
--   **`make start-db` / `make stop-db`**: Manually start or stop the SurrealDB Docker container.
+-   **`make start-db`** (alias `init-db`): Starts a local SurrealDB process if none is running and creates its users. **Starting it deletes the existing `rustblog.db`**, and nothing applies `migrations/` for you: load them in numeric order as shown in [`DEPLOYMENT.md`](../DEPLOYMENT.md).
+-   **`make stop-db`**: Stops every local `surreal start` process.
+-   **`make reset-db`**: **Deletes all data** and starts again.
 
 ### Code Quality and Security
 
@@ -55,5 +55,5 @@ This sequence ensures that code with build errors, failing tests, or exposed sec
 ## Troubleshooting
 
 -   **Build Failures**: If the build fails, try `cargo clean && make build`. If the problem persists, `make install-pkgs` ensures build tools are updated.
--   **Database Issues**: Resolve database problems with `make reset-db` for a fresh start. Confirm you are running SurrealDB `2.5.0` or later.
+-   **Database Issues**: Resolve database problems with `make reset-db` for a fresh start. Confirm you are running SurrealDB `3.1` or later.
 -   **Lingering Processes**: If a service does not shut down correctly, you may need to terminate it manually. Prefer `make stop-db` (or `./scripts/stop-db.sh`) to stop the database.

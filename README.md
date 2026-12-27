@@ -43,7 +43,7 @@ Visit `http://127.0.0.1:3007` to see the blog running locally. Run
 
 - **Server-side rendering** via Leptos and Axum for fast first paint and
   progressive hydration.
-- **Real-time data** backed by SurrealDB 2.x with automatic connection
+- **Real-time data** backed by SurrealDB 3.x with automatic connection
   retry and migrations under `migrations/`.
 - **Markdown with math**: KaTeX rendering for technical posts.
 - **Editorial design system**: TailwindCSS v4 `@theme` block defines
@@ -69,7 +69,7 @@ graph LR
     U[Browser] --> APP[Axum app<br/>SSR + API<br/>DO App Platform]
     APP --> WASM[Leptos WASM<br/>hydrated client]
     APP -->|TLS :8443| CADDY[Caddy reverse proxy<br/>droplet]
-    CADDY -->|localhost :8000| DB[SurrealDB 2.x<br/>droplet]
+    CADDY -->|localhost :8000| DB[SurrealDB 3.x<br/>droplet]
 
     style APP fill:#10b981,stroke:#047857,color:#0b1f17
     style WASM fill:#e3f2fd,stroke:#1e40af,color:#0b1f42
@@ -117,7 +117,7 @@ graph LR
   `rustup target add wasm32-unknown-unknown`.
 - **`cargo-leptos`**, **`cargo-make`**, **`cargo-audit`**: installed
   automatically by `make install-pkgs`.
-- **SurrealDB 2.6+**: installed via `make install-surrealdb` or from
+- **SurrealDB 3.1+**: installed via `make install-surrealdb` or from
   [surrealdb.com](https://surrealdb.com/).
 - **Node.js**: required only for the TailwindCSS v4 CLI used during
   asset builds; `npm install --silent` pulls `@tailwindcss/cli` and
@@ -141,7 +141,6 @@ make fmt             # format code
 make lint            # clippy with warnings as errors
 make validate        # fmt + lint + test + security scan
 make test            # run full test suite
-make test-ci         # lightweight CI subset
 make test-coverage   # cargo-llvm-cov HTML report
 
 # CI pipeline

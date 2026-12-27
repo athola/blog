@@ -16,12 +16,12 @@ Returns basic service status (used by DigitalOcean health checks).
 curl -sS https://<your-domain>/health | jq
 ```
 
-### `GET /rss` and `GET /rss.xml`
+### `GET /feed/rss.xml` and `GET /feed/feed.xml`
 
-Returns the RSS feed.
+Return the RSS 2.0 and Atom 1.0 feeds. `/rss` and `/rss.xml` also serve the RSS feed.
 
 ```bash
-curl -sS https://<your-domain>/rss.xml
+curl -sS https://<your-domain>/feed/rss.xml
 ```
 
 ### `GET /sitemap.xml`
@@ -31,6 +31,14 @@ Returns the sitemap.
 ```bash
 curl -sS https://<your-domain>/sitemap.xml
 ```
+
+### `GET /post/<slug>/raw.md`
+
+Returns the Markdown source of a published post.
+
+### `GET /random`
+
+Redirects to a random published post.
 
 ## API (server functions)
 
@@ -123,15 +131,23 @@ Fetch activities (paginated; 0-indexed).
 curl -sS 'https://<your-domain>/api/activities?page=0'
 ```
 
-### `POST /api/activities`
+### `POST /api/activities/create`
 
 Create an activity.
 
-> Note: This uses Leptos server-function encoding for the `activity` payload.
+- Inputs: `api_key` (required; must equal the server's `ACTIVITY_API_KEY`), `activity[content]`, `activity[tags][<n>]`, `activity[source]`
+
+```bash
+curl -sS -X POST \
+  -H 'content-type: application/x-www-form-urlencoded' \
+  --data-urlencode "api_key=$ACTIVITY_API_KEY" \
+  --data-urlencode 'activity[content]=Shipped a new post' \
+  --data-urlencode 'activity[tags][0]=rust' \
+  https://<your-domain>/api/activities/create
+```
 
 ## Deprecated (redirected)
 
 The following older endpoints are retained as redirects to the `/api/*` equivalents:
 
 - `/posts`, `/tags`, `/post`, `/increment_views`, `/contact`, `/references`
-- `/api/activities/create` → `/api/activities`

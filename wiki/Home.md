@@ -4,9 +4,9 @@ This wiki provides technical documentation for the blog engine, covering archite
 
 ## Contents
 
-- [**Architecture**](wiki/Architecture.md): System design, components, and technical decisions
-- [**Development Workflow**](wiki/Development-Workflow.md): Local setup, testing, and `make` commands
+- [**Architecture**](Architecture.md): System design, components, and technical decisions
+- [**Development Workflow**](Development-Workflow.md): Local setup, testing, and `make` commands
 - [**Deployment Guide**](../DEPLOYMENT.md): Instructions for deploying to production
-- [**Security Guide**](wiki/Security-Guide.md): Security practices and vulnerability reporting
+- [**Security Guide**](../SECURITY.md): Security practices and vulnerability reporting
 
 The live blog is at [https://alexthola.com](https://alexthola.com).
