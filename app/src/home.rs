@@ -143,7 +143,8 @@ pub fn component() -> impl IntoView {
                                                     .child(note.content.clone()),
                                                 p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4")
                                                     .child((
-                                                        note.created_at.0,
+                                                        note.origin().map(|origin| format!("{origin} · ")),
+                                                        note.created_at.date().to_string(),
                                                         if !tag.is_empty() {
                                                             Some(format!(" · #{}", tag))
                                                         } else {

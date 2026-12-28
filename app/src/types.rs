@@ -6,7 +6,7 @@
 //! serialization/deserialization logic and `Default` implementations.
 
 use serde::{Deserialize, Serialize};
-use surrealdb::types::{Datetime, Kind, RecordId, SurrealValue, Value};
+use surrealdb::types::{Datetime, Kind, RecordId, RecordIdKey, SurrealValue, Value};
 
 #[cfg(feature = "ssr")]
 use axum::extract::FromRef;
@@ -37,6 +37,14 @@ impl FromRef<AppState> for LeptosOptions {
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct Timestamp(pub String);
+
+impl Timestamp {
+    /// The `YYYY-MM-DD` part.
+    #[must_use]
+    pub fn date(&self) -> &str {
+        self.0.split('T').next().unwrap_or_default()
+    }
+}
 
 impl std::ops::Deref for Timestamp {
     type Target = String;
@@ -171,6 +179,28 @@ pub struct Activity {
     pub created_at: Timestamp,
 }
 
+/// Start of the record key of activities synced from GitHub.
+pub const GITHUB_ID_PREFIX: &str = "github-";
+/// Start of the record key of activities synced from X.
+pub const X_ID_PREFIX: &str = "x-";
+
+impl Activity {
+    /// Where a synced activity came from. `None` for notes written here.
+    #[must_use]
+    pub fn origin(&self) -> Option<&'static str> {
+        let RecordIdKey::String(key) = &self.id.as_ref()?.key else {
+            return None;
+        };
+        if key.starts_with(GITHUB_ID_PREFIX) {
+            Some("GitHub")
+        } else if key.starts_with(X_ID_PREFIX) {
+            Some("X")
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +230,18 @@ mod tests {
     }
 
     #[test]
+    fn only_synced_activities_have_an_origin() {
+        let with_id = |key: &str| Activity {
+            id: Some(RecordId::new("activity", key)),
+            ..Default::default()
+        };
+        assert_eq!(with_id("github-1").origin(), Some("GitHub"));
+        assert_eq!(with_id("x-1").origin(), Some("X"));
+        assert_eq!(with_id("post-github-1").origin(), None);
+        assert_eq!(Activity::default().origin(), None);
+    }
+
+    #[test]
     fn timestamp_is_a_datetime_in_the_database_and_text_in_json() {
         let text = "2026-04-30T12:00:00Z";
         let timestamp = Timestamp(text.to_string());
@@ -209,5 +251,7 @@ mod tests {
         assert_eq!(Timestamp::from_value(stored).unwrap(), timestamp);
         assert_eq!(serde_json::to_value(&timestamp).unwrap(), json!(text));
         assert_eq!(Timestamp::default().into_value(), Value::None);
+        assert_eq!(timestamp.date(), "2026-04-30");
+        assert_eq!(Timestamp::default().date(), "");
     }
 }

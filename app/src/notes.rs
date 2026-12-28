@@ -3,8 +3,8 @@
 //! Layout:
 //!   1. Page title in italic display ("notes")
 //!   2. Subtitle in mono uppercase
-//!   3. Note list, each row: relative-time mono kicker, content, tag row,
-//!      and optional source link with ↗ outbound glyph
+//!   3. Note list. Notes show date, content, tags and an optional source
+//!      link; activity synced from GitHub or X is one link to the original
 //!   4. Load-more pagination (preserved from original /activity)
 //!
 //! Design migration: the previous bg-gray-800/text-blue-400 palette is
@@ -69,7 +69,7 @@ pub fn component() -> impl IntoView {
             h1().class("font-display italic text-4xl sm:text-5xl font-medium text-ink leading-tight tracking-tight")
                 .child("notes"),
             p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-                .child("short-form notes, links, and asides"),
+                .child("short-form notes, links, and activity from elsewhere"),
         )),
         // Note list
         section().attr("aria-label", "notes").class("flex flex-col").child(
@@ -110,50 +110,52 @@ pub fn component() -> impl IntoView {
     ))
 }
 
+/// Notes show their text and an optional source link. Activity synced from
+/// another site is one link to the original.
 fn render_note_row(note: Activity) -> impl IntoView {
+    let origin = note.origin();
+    let date = note.created_at.date().to_string();
+    let kicker = origin.map_or_else(|| date.clone(), |origin| format!("{origin} · {date}"));
     let tag_line = note
         .tags
         .iter()
-        .map(|t| format!("#{}", t))
+        .map(|t| format!("#{t}"))
         .collect::<Vec<_>>()
         .join(" · ");
-    let source = note.source.clone();
-    let source_text = source.clone().unwrap_or_default();
+    let outbound = |href: String| {
+        a().href(href)
+            .attr("target", "_blank")
+            .attr("rel", "noopener noreferrer")
+    };
+
+    let (body, source) = match (origin, note.source) {
+        (Some(_), Some(href)) => (
+            outbound(href)
+                .class("text-ink-2 text-base leading-relaxed hover:text-accent transition-colors")
+                .child(note.content)
+                .into_any(),
+            None,
+        ),
+        (_, source) => (
+            p().class("text-ink text-base leading-relaxed")
+                .child(note.content)
+                .into_any(),
+            source,
+        ),
+    };
 
     div().class("py-6 border-b border-rule-soft last:border-b-0 flex flex-col gap-2").child((
-        // Mono kicker: relative time / created_at
         p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-            .child(note.created_at.0),
-        // Content
-        p().class("text-ink text-base leading-relaxed").child(note.content.clone()),
-        // Tags
-        Show(
-            ShowProps::builder()
-                .when({
-                    let tag_line = tag_line.clone();
-                    move || !tag_line.is_empty()
-                })
-                .fallback(|| ())
-                .children(ToChildren::to_children(move || {
-                    p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4")
-                        .child(tag_line.clone())
-                }))
-                .build(),
-        ),
-        // Source link with ↗ outbound glyph (added by global CSS rule)
-        Show(
-            ShowProps::builder()
-                .when(move || source.is_some())
-                .fallback(|| ())
-                .children(ToChildren::to_children(move || {
-                    a()
-                        .href(source_text.clone())
-                        .attr("target", "_blank")
-                        .attr("rel", "noopener noreferrer")
-                        .class("font-mono text-[11px] uppercase tracking-[0.08em] text-accent hover:opacity-80 transition-opacity self-start")
-                        .child("source")
-                }))
-                .build(),
-        ),
+            .child(kicker),
+        body,
+        (!tag_line.is_empty()).then(|| {
+            p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
+                .child(tag_line)
+        }),
+        source.map(|href| {
+            outbound(href)
+                .class("font-mono text-[11px] uppercase tracking-[0.08em] text-accent hover:opacity-80 transition-opacity self-start")
+                .child("source")
+        }),
     ))
 }

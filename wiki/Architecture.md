@@ -59,6 +59,20 @@ SurrealDB was selected over traditional databases like PostgreSQL due to its mod
 -   **Rationale**: This approach supports a downstream newsletter sync job that deduplicates updates by record ID. Stable, predictable IDs prevent duplicate announcements and allow integration tests to make reliable assertions.
 -   **Flexibility**: Activities for new posts are created by the event in `migrations/0005_add_post_activity_event.surql`; manual backfills can still use custom `RecordId`s. The script at `scripts/backfill_activity_ids.sh` can be used to align older records with the new format.
 
+### Activity Sync
+
+`server/src/activity_sync.rs` copies outside activity into the `activity` table from background tasks, so pages never wait on another site.
+
+| Source | Needs | Every | Stored |
+|--------|-------|-------|--------|
+| GitHub | `GITHUB_ACTIVITY_USER` | 15 min | Pull requests opened or merged, issues opened, releases, new or newly public repositories, and direct pushes to `main` or `master` |
+| X | `X_USER_ID`, `X_BEARER_TOKEN` | 1 hour | Posts, without replies and reposts |
+
+-   **No duplicates**: Record ids come from the source (`activity:github-<event id>`, `activity:x-<post id>`), and existing rows are never overwritten. The id prefix also tells pages where a row came from, so no extra column is needed.
+-   **Public only**: GitHub is read from the public events feed even when a token is set. The feed holds at most 30 days and 300 events, of which the newest 100 are read.
+-   **Deleting**: A synced row deleted from the database returns if the source still lists it.
+-   **X cost**: X bills for each post read. The first sync reads 10 posts, and later ones ask only for posts newer than the last one stored.
+
 ### Testing Strategy
 
 -   **Unit tests** live beside the code and need no network or database.

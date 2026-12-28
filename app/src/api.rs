@@ -28,12 +28,14 @@ use shared_utils::{
     RetryConfig, is_valid_email, is_valid_slug, is_valid_tag, retry_async, sanitize_html,
 };
 
-#[cfg(feature = "ssr")]
-use crate::types::Activity;
-use crate::types::{Post, Reference};
+use crate::types::{Activity, Post, Reference};
 
 /// Page size of [`select_activities`]. A shorter page is the last one.
 pub const ACTIVITIES_PER_PAGE: usize = 10;
+
+/// Activities listed under each project by [`select_project_activities`].
+#[cfg(feature = "ssr")]
+const ACTIVITIES_PER_PROJECT: usize = 3;
 
 /// Maximum slug length accepted before a database lookup.
 #[cfg(feature = "ssr")]
@@ -409,6 +411,74 @@ pub async fn select_references() -> Result<Vec<Reference>, ServerFnError> {
     Ok(references)
 }
 
+/// The GitHub repository a URL points into, as `https://github.com/owner/name`
+/// in lower case. `None` for anything else.
+#[cfg(feature = "ssr")]
+fn github_repo(url: &str) -> Option<String> {
+    let url = url.trim().to_lowercase();
+    let host_and_path = url.split_once("://")?.1;
+    let path = host_and_path
+        .strip_prefix("www.")
+        .unwrap_or(host_and_path)
+        .strip_prefix("github.com/")?;
+    let mut parts = path.split(['/', '?', '#']).filter(|part| !part.is_empty());
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    Some(format!("https://github.com/{owner}/{name}"))
+}
+
+/// The newest activities whose source is in each reference's repository, keyed
+/// by the reference's URL. References without any are left out.
+#[cfg(feature = "ssr")]
+async fn query_project_activities<C: surrealdb::Connection>(
+    db: &surrealdb::Surreal<C>,
+) -> Result<BTreeMap<String, Vec<Activity>>, Box<surrealdb::Error>> {
+    let urls: Vec<String> = db
+        .query("SELECT VALUE url FROM reference WHERE is_published = true")
+        .await
+        .map_err(Box::new)?
+        .take(0)
+        .map_err(Box::new)?;
+    let (urls, repos): (Vec<String>, Vec<String>) = urls
+        .into_iter()
+        .filter_map(|url| github_repo(&url).map(|repo| (url, repo)))
+        .unzip();
+    let activities: Vec<Vec<Activity>> = db
+        .query(
+            "RETURN $repos.map(|$repo| (
+                SELECT * FROM activity
+                WHERE string::starts_with(string::lowercase(source ?? '') + '/', $repo + '/')
+                ORDER BY created_at DESC LIMIT $limit
+            ))",
+        )
+        .bind(("repos", repos))
+        .bind(("limit", ACTIVITIES_PER_PROJECT))
+        .await
+        .map_err(Box::new)?
+        .take(0)
+        .map_err(Box::new)?;
+    Ok(urls
+        .into_iter()
+        .zip(activities)
+        .filter(|(_, activities)| !activities.is_empty())
+        .collect())
+}
+
+/// Fetches the latest activities of each published project on GitHub.
+///
+/// # Returns
+///
+/// Activities by [`Reference::url`], newest first, or a `ServerFnError` on failure.
+#[server(prefix = "/api", endpoint = "project_activities", input = GetUrl)]
+pub async fn select_project_activities() -> Result<BTreeMap<String, Vec<Activity>>, ServerFnError> {
+    let db = &*database();
+    retry_async("select_project_activities", RetryConfig::default(), || {
+        query_project_activities(db)
+    })
+    .await
+    .map_err(database_error)
+}
+
 /// Inserts an `Activity` record using SurrealDB's native API.
 ///
 /// Generic over the connection type so the same insert logic serves both the
@@ -553,7 +623,9 @@ mod tests {
         let db: Surreal<Any> = Surreal::init();
         db.connect("memory").await.unwrap();
         db.use_ns("test").use_db("test").await.unwrap();
-        db.query("DEFINE TABLE activity SCHEMALESS").await.unwrap();
+        db.query("DEFINE TABLE activity SCHEMALESS; DEFINE TABLE reference SCHEMALESS")
+            .await
+            .unwrap();
         db
     }
 
@@ -598,6 +670,82 @@ mod tests {
             let stored: Option<Activity> = db.select(("activity", format!("a{i}"))).await.unwrap();
             assert_eq!(stored, Some(expected));
         }
+    }
+
+    #[test]
+    fn github_repo_ignores_case_and_everything_after_the_name() {
+        for url in [
+            "https://github.com/Ada/Engine",
+            "http://www.github.com/ada/engine.git",
+            " https://github.com/ada/engine/pull/7?x=1 ",
+            "https://github.com/ada/engine#readme",
+        ] {
+            assert_eq!(
+                github_repo(url).as_deref(),
+                Some("https://github.com/ada/engine"),
+                "{url}"
+            );
+        }
+        for url in [
+            "",
+            "https://github.com/ada",
+            "https://example.com/github.com/ada/engine",
+            "https://github.com.example.com/ada/engine",
+        ] {
+            assert_eq!(github_repo(url), None, "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn projects_list_only_their_own_latest_activities() {
+        let db = activity_db().await;
+        db.query(
+            "CREATE reference SET url = 'https://github.com/Ada/Engine/', is_published = true;
+             CREATE reference SET url = 'https://github.com/ada/quiet', is_published = true;
+             CREATE reference SET url = 'https://github.com/ada/hidden', is_published = false;
+             CREATE reference SET url = 'https://example.com', is_published = true;",
+        )
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        for (i, source) in [
+            Some("https://github.com/ada/engine"),
+            Some("https://github.com/ada/engine/pull/1"),
+            Some("https://github.com/Ada/engine/pull/2"),
+            Some("https://github.com/ada/engine/pull/3"),
+            Some("https://github.com/ada/engine-two/pull/4"),
+            Some("https://github.com/ada/hidden/pull/5"),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = Activity {
+                source: source.map(String::from),
+                ..activity(
+                    &format!("a{i}"),
+                    &i.to_string(),
+                    &format!("2023-01-0{}T00:00:00Z", i + 1),
+                )
+            };
+            insert_activity(&db, row).await.unwrap();
+        }
+
+        let by_url = query_project_activities(&db).await.unwrap();
+        let contents: Vec<(&str, Vec<&str>)> = by_url
+            .iter()
+            .map(|(url, rows)| {
+                (
+                    url.as_str(),
+                    rows.iter().map(|a| a.content.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            contents,
+            [("https://github.com/Ada/Engine/", vec!["3", "2", "1"])]
+        );
     }
 
     #[tokio::test]

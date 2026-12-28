@@ -5,23 +5,28 @@
 //!   2. Subtitle paragraph
 //!   3. Project list: single column rows (NOT cards). Each row has
 //!      title, description, and tech-stack as inline mono bars with
-//!      ▰/▱ glyphs.
+//!      ▰/▱ glyphs, then the project's latest synced activity.
 //!
 //! Replaces the prior glassmorphism and grid-bg cards with editorial rows.
 
 use leptos::{
-    html::{div, h1, h2, p, section, span},
+    html::{a, div, h1, h2, li, p, section, span, ul},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
 
-use crate::api::select_references;
+use crate::api::{select_project_activities, select_references};
+use crate::types::{Activity, Reference};
 
 /// Renders the references / portfolio page.
 pub fn component() -> impl IntoView {
     let references = Resource::new_blocking(
         || (),
         move |()| async move { select_references().await.unwrap_or_default() },
+    );
+    let activities = Resource::new_blocking(
+        || (),
+        move |()| async move { select_project_activities().await.unwrap_or_default() },
     );
 
     div().class("flex flex-col gap-12").child((
@@ -47,6 +52,7 @@ pub fn component() -> impl IntoView {
                     .children(TypedChildren::to_children(move || {
                         move || {
                             let refs = references.get().unwrap_or_default();
+                            let mut activities = activities.get().unwrap_or_default();
                             if refs.is_empty() {
                                 return div()
                                     .class("font-mono text-xs uppercase tracking-[0.08em] text-ink-3 py-8 text-center")
@@ -59,7 +65,8 @@ pub fn component() -> impl IntoView {
                                     .enumerate()
                                     .map(|(i, r)| {
                                         let divider = i < total - 1;
-                                        render_project_row(r, divider)
+                                        let recent = activities.remove(&r.url).unwrap_or_default();
+                                        render_project_row(r, recent, divider)
                                     })
                                     .collect::<Vec<_>>(),
                             ).into_any()
@@ -70,7 +77,7 @@ pub fn component() -> impl IntoView {
     ))
 }
 
-fn render_project_row(r: crate::types::Reference, divider: bool) -> impl IntoView {
+fn render_project_row(r: Reference, recent: Vec<Activity>, divider: bool) -> impl IntoView {
     let wrapper_class = if divider {
         "py-8 border-b border-rule-soft"
     } else {
@@ -110,6 +117,31 @@ fn render_project_row(r: crate::types::Reference, divider: bool) -> impl IntoVie
                     })
                     .collect::<Vec<_>>(),
             ),
+        (!recent.is_empty()).then(|| render_recent_activity(recent)),
+    ))
+}
+
+fn render_recent_activity(recent: Vec<Activity>) -> impl IntoView {
+    div().class("mt-6 flex flex-col gap-2").child((
+        p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
+            .child("recent activity"),
+        ul().class("flex flex-col gap-2").child(
+            recent
+                .into_iter()
+                .map(|activity| {
+                    li().class("flex items-baseline gap-3").child((
+                        span()
+                            .class("font-mono text-[11px] text-ink-3 tabular-nums shrink-0")
+                            .child(activity.created_at.date().to_string()),
+                        a().href(activity.source.unwrap_or_default())
+                            .attr("target", "_blank")
+                            .attr("rel", "noopener noreferrer")
+                            .class("text-ink-2 text-sm hover:text-accent transition-colors")
+                            .child(activity.content),
+                    ))
+                })
+                .collect::<Vec<_>>(),
+        ),
     ))
 }
 

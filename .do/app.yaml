@@ -43,6 +43,9 @@ services:
         value: site
       - key: LEPTOS_HASH_FILES
         value: "true"
+      # Public GitHub activity shown on /notes and /references.
+      - key: GITHUB_ACTIVITY_USER
+        value: athola
       # Secrets are managed via the DO dashboard or doctl.
       # Omitting `value` preserves existing secret values on spec updates.
       - key: SURREAL_ADDRESS

@@ -5,6 +5,7 @@
 //! routing, middleware setup (security headers, rate limiting, compression),
 //! and static asset serving.
 
+mod activity_sync;
 mod redirect;
 mod security;
 mod utils;
@@ -260,6 +261,7 @@ async fn main() {
                     db: Arc::new(db),
                     leptos_options: Arc::clone(&leptos_options),
                 };
+                activity_sync::spawn(&app_state.db);
 
                 // Initialize rate limiter: 100 requests per minute per IP.
                 let rate_limiter = RateLimiter::new(100, 60);

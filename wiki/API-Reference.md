@@ -131,6 +131,12 @@ Fetch activities (paginated; 0-indexed).
 curl -sS 'https://<your-domain>/api/activities?page=0'
 ```
 
+### `GET /api/project_activities`
+
+Fetch the three newest activities of each published project, keyed by the
+project's `url`. An activity belongs to a project when its `source` is inside
+the same GitHub repository. Projects without activity are left out.
+
 ### `POST /api/activities/create`
 
 Create an activity.
