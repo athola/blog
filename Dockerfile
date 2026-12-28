@@ -13,6 +13,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     clang \
     && rm -rf /var/lib/apt/lists/*
 
+# Create working directory
+WORKDIR /work
+
+# Install the pinned toolchain; it applies to every cargo command in /work
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
+
 # Install cargo-leptos and wasm-bindgen-cli (pinned versions for reproducible builds)
 # --locked uses each crate's bundled Cargo.lock so yanked transitive deps (e.g. core2 0.4.0) don't break the install.
 RUN cargo install --locked cargo-leptos --version 0.3.2 && \
@@ -21,9 +28,6 @@ RUN cargo install --locked cargo-leptos --version 0.3.2 && \
 
 # Create app user for security
 RUN groupadd -r appuser && useradd -r -g appuser appuser
-
-# Create working directory
-WORKDIR /work
 
 # Set environment variables for ring crate build
 ENV CC=clang

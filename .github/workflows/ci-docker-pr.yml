@@ -9,6 +9,7 @@ on:
       - 'Dockerfile'
       - 'Cargo.lock'
       - 'Cargo.toml'
+      - 'rust-toolchain.toml'
       - 'app/**'
       - 'frontend/**'
       - 'server/**'

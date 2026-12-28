@@ -8,6 +8,7 @@ on:
       - "**/*.rs"
       - "**/Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       # Build configuration changes
       - "Makefile"
       - "Makefile.toml"
@@ -37,6 +38,7 @@ on:
       - "**/*.rs"
       - "**/Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       # Build configuration changes
       - "Makefile"
       - "Makefile.toml"
