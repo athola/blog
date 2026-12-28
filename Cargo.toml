@@ -12,6 +12,12 @@ keywords.workspace = true
 categories.workspace = true
 edition.workspace = true
 
+# Listed explicitly because the Docker build does not copy tests/, and cargo
+# rejects a package in which it finds no targets.
+[[test]]
+name = "migration_core_tests"
+path = "tests/migration_core_tests.rs"
+
 [workspace]
 resolver = "2"
 members = ["app", "frontend", "markdown", "server", "shared_utils"]
