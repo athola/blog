@@ -4,8 +4,6 @@
 //! Used on the home page (recent posts) and the archive page. Two sizes:
 //! Featured (large title, full excerpt, used for top-of-home post) and
 //! Default (smaller title, single-line excerpt).
-//!
-//! Pattern borrowed from blog.fsck.com (see docs/specification.md §5.4).
 
 use crate::components::date_stamp::{self, DateStampSize};
 use crate::types::Post;

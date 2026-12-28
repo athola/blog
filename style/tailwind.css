@@ -1,7 +1,6 @@
 @import "tailwindcss";
 
 /*
- * ============================================================================
  * alexthola.com: Locked design palette (Direction D: Dual-Mode Editorial Engineer)
  *
  *   --paper / --paper-2  Page background and surface tier
@@ -10,16 +9,15 @@
  *                         underline, and blockquote rail. NEVER stand-alone fill.
  *   --rule / --rule-soft Hard ink rule and hairline rule between list items
  *
- * Direction: docs/project-brief.md  · Tokens spec: docs/specification.md §2
+ * Rationale and usage rules: docs/design-decisions.md
  * Discipline: components reference tokens. Lint rule blocks bg-[#hex] /
  *   text-[#hex] arbitrary values in component code.
- * ============================================================================
  */
 
 @import url("https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,400..700,30..100;1,9..144,400..700,30..100&family=Inter:ital,wght@0,400..700;1,400..700&family=JetBrains+Mono:ital,wght@0,400..700;1,400..700&display=swap");
 
 @theme {
-    /* ---- Color tokens (light) ---- */
+    /* Color tokens (light) */
     --color-paper: #ecedef;
     --color-paper-2: #dfe1e4;
     --color-ink: #0a0a0a;
@@ -31,22 +29,22 @@
     --color-rule: #0a0a0a;
     --color-rule-soft: #bfc1c5;
 
-    /* ---- Typography ---- */
+    /* Typography */
     --font-display: "Fraunces", "DM Serif Display", Georgia, serif;
     --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-    /* ---- Spacing (semantic, named) ---- */
+    /* Spacing (semantic, named) */
     --spacing-prose-y: 1.4em;
     --spacing-section: 4rem;
     --spacing-section-tight: 2.5rem;
     --spacing-reading-pad: 3.5rem;
     --spacing-list-gap: 2rem;
 
-    /* ---- Reading column max width (used as max-w-reading) ---- */
+    /* Reading column max width (used as max-w-reading) */
     --container-reading: 45rem;
 
-    /* ---- Border radius ---- */
+    /* Border radius */
     --radius-sm: 0.125rem;
     --radius-md: 0.25rem;
     --radius-pill: 999px;
@@ -128,7 +126,7 @@
         color: var(--color-ink-2);
     }
 
-    /* Skip-to-content link for keyboard users (a11y §6.2) */
+    /* Skip-to-content link for keyboard users */
     .skip-link {
         position: absolute;
         top: -40px;

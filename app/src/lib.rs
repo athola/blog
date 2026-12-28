@@ -123,7 +123,6 @@ pub fn shell(options: Arc<LeptosOptions>) -> impl IntoView {
     // Theme pre-paint script: must run synchronously in <head> BEFORE first
     // paint to set [data-theme] on <html> without FOUC. Reads localStorage
     // first (user toggle), falls back to prefers-color-scheme.
-    // Spec: docs/specification.md §6.5
     let theme_prepaint = "(function(){try{var s=localStorage.getItem('alexthola-theme');\
         var t=s||(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');\
         document.documentElement.setAttribute('data-theme',t);}catch(e){}})();";
@@ -150,8 +149,7 @@ pub fn shell(options: Arc<LeptosOptions>) -> impl IntoView {
                     .href("/public/katex.min.css")
                     .build(),
             ),
-            // Feed advertisements: Atom and RSS per spec §4.10. JSON Feed is
-            // deferred (out of scope; see docs/specification.md §8).
+            // Feed advertisements: Atom and RSS.
             // Markdown alternate per-post is added in app/src/post.rs.
             link()
                 .rel("alternate")
@@ -211,7 +209,7 @@ pub fn component() -> impl IntoView {
                         <Route path=StaticSegment("contact") view=contact::component/>
                         <Route path=(StaticSegment("post"), ParamSegment("slug")) view=post::component ssr=SsrMode::Async/>
                         // /notes is the canonical microblog route (renamed from /activity).
-                        // /activity is 301-redirected at the Axum level. See server/src/main.rs (T26).
+                        // /activity is 301-redirected at the Axum level. See server/src/main.rs.
                         <Route path=StaticSegment("notes") view=notes::component/>
                     </FlatRoutes>
                 </main>
@@ -226,10 +224,6 @@ fn current_route() -> String {
     let location = use_location();
     location.pathname.get()
 }
-
-// Sprint 0's transitional `footer_component` was replaced by
-// components::footer (Sprint 1 T12) and wired into the root component
-// above. The Sprint 1 footer is a sitemap-style three-column layout.
 
 #[cfg(test)]
 mod tests {

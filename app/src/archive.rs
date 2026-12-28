@@ -1,7 +1,7 @@
 //! Archive page: full chronological list of posts, year-grouped, with
 //! optional `?tag=<slug>` filter.
 //!
-//! Layout (spec §4.3):
+//! Layout:
 //!   1. Page title in italic display ("writing")
 //!   2. Total-count mono kicker
 //!   3. Tag filter strip (URL-driven via ?tag=foo)

@@ -2,9 +2,7 @@
 //! middot-separated text rather than chips/pills.
 //!
 //! `topics: all · rust · leptos · surrealdb · …` with the selected tag
-//! showing accent color + underline. Pattern borrowed from
-//! text.blogosphere.app (see docs/design-decisions.md and
-//! docs/specification.md §5.5).
+//! showing accent color + underline.
 
 use leptos::{
     ev,

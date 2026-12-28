@@ -1,6 +1,6 @@
 //! Home page: the editorial entry point.
 //!
-//! Layout (spec §4.1):
+//! Layout:
 //!   1. Featured post (DateStamp Featured, title, excerpt, and meta)
 //!   2. Recent posts list (PostListRow Default × 5-7)
 //!   3. + archive → link
@@ -55,7 +55,7 @@ pub fn component() -> impl IntoView {
                 .text("Alex Thola | Tech Insights & Consulting")
                 .build(),
         ),
-        // ─── Posts (featured, recent, and archive link) ──────────────
+        // Posts (featured, recent, and archive link)
         Suspense(
             SuspenseProps::builder()
                 .fallback(loader::component)
@@ -115,7 +115,7 @@ pub fn component() -> impl IntoView {
                 }))
                 .build(),
         ),
-        // ─── Latest notes strip ──────────────────────────────────────
+        // Latest notes strip
         Suspense(
             SuspenseProps::builder()
                 .fallback(|| ())
@@ -170,7 +170,7 @@ pub fn component() -> impl IntoView {
                 }))
                 .build(),
         ),
-        // ─── Tag filter strip ────────────────────────────────────────
+        // Tag filter strip
         Suspense(
             SuspenseProps::builder()
                 .fallback(|| ())

@@ -3,9 +3,6 @@
 //!
 //! Two sizes: Featured (48px day, used for the homepage hero post) and
 //! Default (32px day, used for post-list rows and archive).
-//!
-//! Pattern borrowed from blog.fsck.com (see docs/design-decisions.md and
-//! docs/specification.md §5.3).
 
 use leptos::{
     html::{div, span},

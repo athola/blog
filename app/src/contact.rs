@@ -1,12 +1,12 @@
 //! Contact page: form only.
 //!
-//! Layout (spec §4.7):
+//! Layout:
 //!   1. Page title in italic display ("contact")
 //!   2. Lead paragraph
 //!   3. Contact form (name / email / subject / message)
 //!
 //! The whoami / bio / social links that previously lived here moved to
-//! /about (see app/src/about.rs / T22).
+//! /about (see app/src/about.rs).
 
 use leptos::{
     ev,

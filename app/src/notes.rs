@@ -1,6 +1,6 @@
 //! Notes (microblog) page: replaces the prior /activity route.
 //!
-//! Layout (spec §4.4):
+//! Layout:
 //!   1. Page title in italic display ("notes")
 //!   2. Subtitle in mono uppercase
 //!   3. Note list, each row: relative-time mono kicker, content, tag row,

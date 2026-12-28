@@ -114,5 +114,9 @@ COMMIT_EDITMSG
 # Doc review skill
 writing-clearly-and-concisely/
 
+# Agent mission state and generated PR reviews
+.attune/
+reviews/
+
 # Claude Code session state (local scratch, may contain secrets)
 .claude/

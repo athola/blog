@@ -6,10 +6,8 @@
 # inline `bg-[#hex]`, `text-[#hex]`, etc. creeping into Rust component
 # code where they should be `bg-paper`, `text-accent`, etc.
 #
-# As of T20 (Sprint 2 lint clear), the allow-list is empty: every Rust
-# source file under app/src and frontend/src must reference @theme
-# tokens, with zero arbitrary color values. New violations fail the
-# guard immediately.
+# The allow-list is empty: every Rust source file under app/src and
+# frontend/src must reference @theme tokens.
 #
 # Usage: scripts/lint_tokens.sh
 # Exit 0 on success, 1 on violation.
@@ -19,7 +17,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
-# Allow-list: keep empty after Sprint 2 T20. Add a temporary entry only
+# Allow-list: keep empty. Add a temporary entry only
 # for active in-flight refactors and remove it as the file is migrated.
 ALLOWED_FILES=()
 
@@ -58,7 +56,7 @@ if [[ $EXIT -ne 0 ]]; then
     echo "✗ Found arbitrary color values in component code." >&2
     echo "  Replace bg-[#hex], text-[#hex], etc. with @theme tokens" >&2
     echo "  (e.g. bg-paper, text-accent, border-rule)." >&2
-    echo "  Spec: docs/specification.md §2.1, Appendix A token migration map." >&2
+    echo "  Tokens: style/tailwind.css. Rules: docs/design-decisions.md." >&2
     exit 1
 fi
 

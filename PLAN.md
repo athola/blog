@@ -4,12 +4,9 @@ This document outlines planned features and technical improvements for the blog 
 
 ## Site Redesign 0.2.0: Direction D (in flight, `site-redesign-0.2.0`)
 
-The site is being redesigned per the **Dual-Mode Editorial Engineer** direction
-synthesized from blogosphere.app, posthog.com, and blog.fsck.com.
-
-- **Design decisions**: [`docs/design-decisions.md`](./docs/design-decisions.md)
-- **Specification**: [`docs/specification.md`](./docs/specification.md)
-- **Design system reference**: [`docs/design-system.md`](./docs/design-system.md)
+The site is being redesigned per the **Dual-Mode Editorial Engineer** direction.
+The rationale and usage rules are in
+[`docs/design-decisions.md`](./docs/design-decisions.md).
 
 Already shipped on the redesign branch:
 - Tailwind v4 `@theme` token system (light and dark modes), Fraunces, Inter,
@@ -26,8 +23,7 @@ Already shipped on the redesign branch:
   `/activity` → `/notes` 301 permanent redirect.
 - SEO: per-post canonical and markdown alternate `<link>`, Schema.org
   Article and Person JSON-LD.
-- A11y: skip-link, `:focus-visible` outline, `prefers-reduced-motion`,
-  AA contrast in both modes.
+- A11y: skip-link, `:focus-visible` outline, `prefers-reduced-motion`.
 - Token discipline guard: `make lint-tokens` blocks `bg-[#hex]` arbitrary
   values in component code.
 
@@ -35,8 +31,7 @@ Already shipped on the redesign branch:
 
 This quarter improves the core reading experience.
 
--   **Theme Toggle UI**: The token system already supports dark mode (Sprint 0
-    of the redesign). The remaining work is a UI control that flips
+-   **Theme Toggle UI**: The token system already supports dark mode. The remaining work is a UI control that flips
     `[data-theme]` on `<html>` and persists to `localStorage` under key
     `alexthola-theme`.
 -   **Syntax Highlighting**: Add server-side syntax highlighting for code blocks to improve readability and performance. This will likely involve integrating a Rust library like `syntect` during the Markdown rendering process.
@@ -55,6 +50,9 @@ This quarter adds features for reader interaction.
 
 These items are under consideration for future quarters.
 
+-   **Muted Text Contrast**: `ink-4` is 2.8:1 on the page background but is used for real text such as post meta and the copyright line. Move that text to `ink-3` or darken the token to reach 4.5:1.
+-   **JSON Feed**: Publish `/feed/feed.json` next to the Atom and RSS feeds.
+-   **Archive Pagination**: `/archive` renders every post in one pass. Page it once the list grows past about 200 posts.
 -   **Admin Interface**: A simple, secure web interface for creating, editing, and managing posts. This would reduce the need to interact directly with the database or filesystem for content management.
 -   **Offline Reading**: Implement basic Progressive Web App (PWA) functionality to allow articles to be read offline. This would improve the experience for readers with intermittent connectivity.
 -   **AI-Powered Suggestions**: Experiment with using local, privacy-preserving AI models to suggest tags or generate summaries for new posts. This is a low-priority exploration, contingent on the maturity and performance of local AI models.

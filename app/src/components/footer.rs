@@ -1,11 +1,8 @@
 //! Footer: sitemap-style three-column footer with social row and copyright.
 //!
-//! Replaces the Sprint 0 transitional footer in app/src/lib.rs with the
-//! full sitemap layout per spec §3.2. Three columns (Writing, References,
-//! About) collapse to a single column on mobile. Social icons row appears
-//! below columns; copyright in mono uppercase below social.
-//!
-//! Pattern borrowed from posthog.com (see docs/design-decisions.md).
+//! Three columns (Writing, References, About) collapse to a single column
+//! on mobile. Social icons row appears below columns; copyright in mono
+//! uppercase below social.
 
 use crate::components::icons;
 use chrono::{Datelike as _, Utc};

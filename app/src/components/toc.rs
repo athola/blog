@@ -3,9 +3,6 @@
 //! Renders an `<aside>` block listing h2 anchors with mono uppercase
 //! "ON THIS PAGE" kicker. Conditional: returns an empty view when fewer
 //! than 4 headings are passed (short posts don't need a TOC).
-//!
-//! Pattern borrowed from posthog.com's in-flow TOC at the top of long
-//! blog posts (see docs/design-decisions.md and docs/specification.md §5.6).
 
 use leptos::{
     either::Either,

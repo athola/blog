@@ -1,6 +1,6 @@
 //! About page: author bio, role, links, and colophon link.
 //!
-//! Layout (spec §4.6):
+//! Layout:
 //!   1. Page title in italic display ("about")
 //!   2. Author block: avatar + name + role + italic one-line bio
 //!   3. Long-form bio paragraphs
@@ -26,7 +26,7 @@ pub fn component() -> impl IntoView {
                 .text("About | Alex Thola")
                 .build(),
         ),
-        // T30: Schema.org Person JSON-LD for the bio page.
+        // Schema.org Person JSON-LD for the bio page.
         script()
             .attr("type", "application/ld+json")
             .inner_html(PERSON_JSONLD),

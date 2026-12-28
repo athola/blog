@@ -3,9 +3,6 @@
 //! Renders "alex *thola*" where the italicized "thola" carries `text-accent`
 //! (burgundy in light, lightened-burgundy in dark). The whole element links
 //! to the site root.
-//!
-//! Pattern borrowed from blog.fsck.com's italic-accented two-piece nameplate
-//! (see docs/design-decisions.md).
 
 use leptos::{
     html::{em, span},
@@ -16,7 +13,7 @@ use leptos_router::components::A;
 /// Renders the italic-accented site nameplate. The whole nameplate is the
 /// home link (`href="/"`). Pieces are placed adjacent (no space) so the
 /// wordmark reads as one identifier, `coxeterelement`, with the second
-/// half drawn in italic accent for the fsck.com-style typographic gesture.
+/// half drawn in italic accent.
 pub fn component() -> impl IntoView {
     A(leptos_router::components::AProps::builder()
         .href("/")

@@ -1,6 +1,6 @@
 //! Post detail page.
 //!
-//! Layout (spec §4.2):
+//! Layout:
 //!   1. Pre-title meta row (mono uppercase): time · read time · views
 //!   2. Italic display date above title
 //!   3. H1: Fraunces 56px / 40px mobile
@@ -197,9 +197,9 @@ pub fn component() -> impl IntoView {
                             .child("raw markdown"),
                     )),
                 )),
-            // T28: per-post <link rel="alternate" type="text/markdown"> injected
+            // Per-post <link rel="alternate" type="text/markdown"> injected
             // into <head> via leptos_meta. Pairs with the server route
-            // /post/{slug}/raw.md (T25) to expose raw markdown source.
+            // /post/{slug}/raw.md to expose raw markdown source.
             // Path shape forced by Axum 0.8: literal extensions cannot share
             // a segment with a path param (see server/src/main.rs).
             Link(
@@ -216,7 +216,7 @@ pub fn component() -> impl IntoView {
                     .href(format!("https://alexthola.com/post/{}", slug_for_links))
                     .build(),
             ),
-            // T30: Schema.org Article JSON-LD for rich-result snippets.
+            // Schema.org Article JSON-LD for rich-result snippets.
             script()
                 .attr("type", "application/ld+json")
                 .inner_html(build_article_jsonld(&post_data, &slug_for_links)),
@@ -307,7 +307,7 @@ fn format_post_date(created_at: &str) -> (String, String, String) {
     }
 }
 
-/// Builds Schema.org Article JSON-LD for a post page (T30, spec §6.3).
+/// Builds Schema.org Article JSON-LD for a post page.
 fn build_article_jsonld(post: &Post, slug: &str) -> String {
     let post_url = format!("https://alexthola.com/post/{}", slug);
     let image = post

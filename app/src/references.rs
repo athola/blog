@@ -1,6 +1,6 @@
 //! References (portfolio) page.
 //!
-//! Layout (spec §4.5):
+//! Layout:
 //!   1. Page title in italic display ("references")
 //!   2. Subtitle paragraph
 //!   3. Project list: single column rows (NOT cards). Each row has

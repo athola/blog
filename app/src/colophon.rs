@@ -1,6 +1,6 @@
 //! Colophon: site stack, fonts, source, license.
 //!
-//! Layout (spec §4.8):
+//! Layout:
 //!   1. Page title in italic display ("colophon")
 //!   2. Stack section
 //!   3. Fonts section (each font linked to its source)

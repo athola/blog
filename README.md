@@ -48,7 +48,7 @@ Visit `http://127.0.0.1:3007` to see the blog running locally. Run
 - **Markdown with math**: KaTeX rendering for technical posts.
 - **Editorial design system**: TailwindCSS v4 `@theme` block defines
   every color, typeface, and spacing token in one place. Direction D
-  (Dual-Mode Editorial Engineer). See [`docs/design-system.md`](docs/design-system.md).
+  (Dual-Mode Editorial Engineer). See [`docs/design-decisions.md`](docs/design-decisions.md).
 - **Light and dark themes** with no FOUC: a pre-paint script in `<head>`
   reads `localStorage` then `prefers-color-scheme` before the
   stylesheet loads.

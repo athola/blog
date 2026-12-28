@@ -557,7 +557,7 @@ pub async fn sitemap_handler(State(state): State<AppState>) -> Response<String> 
 
 /// Handles GET /feed/feed.xml: Atom 1.0 feed.
 ///
-/// Per spec §4.10. The Atom feed mirrors the RSS content but with the
+/// The Atom feed mirrors the RSS content but with the
 /// Atom envelope. Hand-rolled XML to avoid adding the `atom_syndication`
 /// crate dependency.
 pub async fn atom_handler(State(state): State<AppState>) -> Response<String> {
@@ -667,7 +667,7 @@ pub async fn generate_atom(db: &Surreal<Client>) -> Result<String, ServerFnError
 }
 
 /// Handles GET /random: picks a random published post and 302 redirects
-/// to its detail page (spec §4.9, "Stumble" mechanic).
+/// to its detail page.
 pub async fn random_handler(State(state): State<AppState>) -> Response<String> {
     #[derive(Deserialize, SurrealValue)]
     struct SlugOnly {
@@ -710,8 +710,8 @@ pub async fn random_handler(State(state): State<AppState>) -> Response<String> {
     response
 }
 
-/// Handles GET /post/{slug}/raw.md: returns the raw markdown source for a post
-/// (spec §4.11, hacker-culture handshake). Axum 0.8 requires a path param to
+/// Handles GET /post/{slug}/raw.md: returns the raw markdown source for a post.
+/// Axum 0.8 requires a path param to
 /// occupy a whole segment, so the .md suffix lives in its own segment.
 pub async fn raw_markdown_handler(
     Path(slug): Path<String>,
