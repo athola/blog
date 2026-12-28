@@ -1,146 +1,140 @@
-//! Archive page: full chronological list of posts, year-grouped, with
-//! optional `?tag=<slug>` filter.
+//! Every post, grouped by year. `?tag=` narrows the list to one topic.
 //!
-//! Layout:
-//!   1. Page title in italic display ("writing")
-//!   2. Total-count mono kicker
-//!   3. Tag filter strip (URL-driven via ?tag=foo)
-//!   4. Year-grouped post list: each year header is a `<h2>` anchor
-//!
-//! Pagination is not yet implemented at this scale. The full list renders
-//! in a single SSR pass. Add cursor pagination once the corpus exceeds
-//! ~200 posts.
+//! The whole list is rendered at once. See PLAN.md for pagination.
 
 use leptos::{
-    html::{div, h1, h2, p, section, span},
+    html::{a, div, h2, nav, section},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
 use leptos_router::hooks::use_query_map;
 
-use crate::api::select_posts;
-use crate::components::post_list_row::{self, PostListSize};
+use crate::api::{select_posts, select_tags};
+use crate::components::{load_failed, page_head, post_row};
 use crate::types::Post;
 
 /// Renders the /archive route.
 pub fn component() -> impl IntoView {
-    // Read ?tag=foo from the URL once per route render
     let query = use_query_map();
-    let initial_tag = query
-        .with_untracked(|q| q.get("tag").map(|s| s.to_string()))
-        .unwrap_or_default();
-
-    let initial_tags: Vec<String> = if initial_tag.is_empty() {
-        Vec::new()
-    } else {
-        vec![initial_tag.clone()]
-    };
+    let tag = Memo::new(move |_| query.with(|query| query.get("tag").unwrap_or_default()));
 
     let posts = Resource::new_blocking(
-        move || initial_tags.clone(),
-        move |tags| async move { select_posts(tags).await.unwrap_or_default() },
+        move || tag.get(),
+        |tag| async move {
+            let filter = if tag.is_empty() { vec![] } else { vec![tag] };
+            select_posts(filter).await
+        },
+    );
+    let tags = Resource::new_blocking(
+        || (),
+        |()| async { select_tags().await.unwrap_or_default() },
     );
 
-    div().class("flex flex-col gap-12").child((
+    let page = move || {
+        let tag = tag.get();
+        let (tags, posts) = (tags.get()?, posts.get()?);
+        let lead = match &posts {
+            Ok(posts) => describe(posts.len(), &tag),
+            Err(_) => String::new(),
+        };
+        let list = match posts {
+            Err(_) => load_failed("The posts"),
+            Ok(posts) => group_by_year(posts)
+                .into_iter()
+                .map(|(year, posts)| year_group(year, posts))
+                .collect::<Vec<_>>()
+                .into_any(),
+        };
+        Some((
+            page_head::component("Writing", lead),
+            div().class("wrap page").child((
+                nav()
+                    .class("topics ui mb-16")
+                    .attr("aria-label", "Topics")
+                    .child((
+                        topic(
+                            "Everything".to_string(),
+                            "/archive".to_string(),
+                            tag.is_empty(),
+                        ),
+                        tags.into_iter()
+                            .map(|(name, count)| {
+                                topic(
+                                    format!("{name} ({count})"),
+                                    format!("/archive?tag={name}"),
+                                    name == tag,
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )),
+                list,
+            )),
+        ))
+    };
+
+    (
         Title(
             TitleProps::builder()
-                .text(if initial_tag.is_empty() {
-                    "Writing | Alex Thola".to_string()
-                } else {
-                    format!("Writing tagged #{} | Alex Thola", initial_tag)
+                .text(move || match tag.get().as_str() {
+                    "" => "Writing | Alex Thola".to_string(),
+                    tag => format!("Writing about {tag} | Alex Thola"),
                 })
                 .build(),
         ),
-        // Page header
-        section().class("flex flex-col gap-3").child((
-            h1().class("font-display italic text-4xl sm:text-5xl font-medium text-ink leading-tight tracking-tight")
-                .child("writing"),
-            Suspense(
-                SuspenseProps::builder()
-                    .fallback(|| ())
-                    .children(TypedChildren::to_children(move || {
-                        move || {
-                            let count = posts.get().map(|v| v.len()).unwrap_or(0);
-                            p()
-                                .class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-                                .child(if initial_tag.is_empty() {
-                                    format!("{} posts in the archive", count)
-                                } else {
-                                    format!("{} posts tagged #{}", count, initial_tag)
-                                })
-                        }
-                    }))
-                    .build(),
-            ),
-        )),
-        // Year-grouped post list
-        section().attr("aria-label", "archive").class("flex flex-col").child(
-            Suspense(
-                SuspenseProps::builder()
-                    .fallback(|| ())
-                    .children(TypedChildren::to_children(move || {
-                        move || {
-                            let post_list = posts.get().unwrap_or_default();
-                            if post_list.is_empty() {
-                                return div()
-                                    .class("font-mono text-xs uppercase tracking-[0.08em] text-ink-3 py-12 text-center")
-                                    .child("No posts in this slice of the archive.")
-                                    .into_any();
-                            }
-                            div().class("flex flex-col gap-12").child(
-                                group_by_year(post_list)
-                                    .into_iter()
-                                    .map(|(year, year_posts)| render_year_group(year, year_posts))
-                                    .collect::<Vec<_>>(),
-                            ).into_any()
-                        }
-                    }))
-                    .build(),
-            ),
+        Suspense(
+            SuspenseProps::builder()
+                .fallback(page_head::loading)
+                .children(TypedChildren::to_children(move || page))
+                .build(),
         ),
-    ))
+    )
 }
 
-fn render_year_group(year: String, posts: Vec<Post>) -> impl IntoView {
-    let total = posts.len();
-    section().attr("id", year.clone()).class("flex flex-col").child((
-        // Year header: italic display, anchor for in-page links
-        h2()
-            .class("font-display italic text-3xl sm:text-4xl font-medium text-ink mb-4 flex items-baseline gap-3")
-            .child((
-                year.clone(),
-                span()
-                    .class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4 not-italic")
-                    .child(format!("{} posts", total)),
-            )),
-        div().class("flex flex-col").child(
+fn topic(label: String, href: String, current: bool) -> impl IntoView {
+    a().href(href)
+        .class("link")
+        .attr("aria-current", current.then_some("true"))
+        .child(label)
+}
+
+/// "12 posts", "1 post about rust", "Nothing about cobol yet".
+fn describe(count: usize, tag: &str) -> String {
+    let about = if tag.is_empty() {
+        String::new()
+    } else {
+        format!(" about {tag}")
+    };
+    match count {
+        0 => format!("Nothing{about} yet"),
+        1 => format!("1 post{about}"),
+        _ => format!("{count} posts{about}"),
+    }
+}
+
+fn year_group(year: String, posts: Vec<Post>) -> impl IntoView {
+    let dated = year != UNDATED;
+    section().class("year").attr("id", year.clone()).child((
+        h2().child(year),
+        div().class("stack").child(
             posts
                 .into_iter()
-                .enumerate()
-                .map(|(i, post)| {
-                    post_list_row::component(
-                        post,
-                        PostListSize::Default,
-                        i < total.saturating_sub(1),
-                    )
-                })
+                .map(|post| post_row::component(post, !dated))
                 .collect::<Vec<_>>(),
         ),
     ))
 }
 
-/// Group posts by their year (extracted from `created_at`). Returns a
-/// vector of (year, posts) ordered newest year first. Posts within each
-/// year retain the order received from the API (already DESC by date).
+const UNDATED: &str = "Undated";
+
+/// Groups posts by the year they were created, keeping their order.
 fn group_by_year(posts: Vec<Post>) -> Vec<(String, Vec<Post>)> {
     let mut groups: Vec<(String, Vec<Post>)> = Vec::new();
     for post in posts {
-        let year = post.created_at.split('-').next().unwrap_or("").to_string();
-        let year = if year.len() == 4 && year.chars().all(|c| c.is_ascii_digit()) {
-            year
-        } else {
-            "Undated".to_string()
-        };
+        let year = match post.created_at.split('-').next() {
+            Some(year) if year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) => year,
+            _ => UNDATED,
+        }
+        .to_string();
         match groups.iter_mut().find(|(y, _)| y == &year) {
             Some((_, list)) => list.push(post),
             None => groups.push((year, vec![post])),
@@ -152,55 +146,29 @@ fn group_by_year(posts: Vec<Post>) -> Vec<(String, Vec<Post>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Author, Post};
-    use surrealdb::types::RecordId;
 
-    fn mk_post(slug: &str, year: i32, month: u8, day: u8) -> Post {
-        Post {
-            id: RecordId::new("post", slug),
-            slug: Some(slug.to_string()),
-            title: format!("Post {}", slug),
-            summary: "summary".into(),
-            body: "body".into(),
-            tags: vec!["rust".into()],
-            author: Author::default(),
-            read_time: 1,
-            total_views: 0,
-            created_at: format!("{year:04}-{month:02}-{day:02}").into(),
-            updated_at: format!("{year:04}-{month:02}-{day:02}").into(),
-            is_published: true,
-            header_image: None,
-        }
+    #[test]
+    fn group_by_year_keeps_order_and_collects_undated_posts() {
+        let posts = ["2026-04-01", "2026-01-01", "2025-12-31", "garbage"].map(|date| Post {
+            created_at: date.to_string().into(),
+            ..Post::default()
+        });
+        let groups: Vec<(String, usize)> = group_by_year(posts.to_vec())
+            .into_iter()
+            .map(|(year, posts)| (year, posts.len()))
+            .collect();
+        let expected = [("2026", 2), ("2025", 1), (UNDATED, 1)];
+        assert_eq!(
+            groups,
+            expected.map(|(year, count)| (year.to_string(), count))
+        );
+        assert!(group_by_year(vec![]).is_empty());
     }
 
     #[test]
-    fn test_group_by_year_separates() {
-        let posts = vec![
-            mk_post("a", 2026, 4, 1),
-            mk_post("b", 2026, 1, 1),
-            mk_post("c", 2025, 12, 31),
-            mk_post("d", 2024, 6, 15),
-        ];
-        let groups = group_by_year(posts);
-        assert_eq!(groups.len(), 3);
-        assert_eq!(groups[0].0, "2026");
-        assert_eq!(groups[0].1.len(), 2);
-        assert_eq!(groups[1].0, "2025");
-        assert_eq!(groups[2].0, "2024");
-    }
-
-    #[test]
-    fn test_group_by_year_undated_fallback() {
-        let mut p = mk_post("e", 2024, 1, 1);
-        p.created_at = "garbage".to_string().into();
-        let groups = group_by_year(vec![p]);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].0, "Undated");
-    }
-
-    #[test]
-    fn test_group_by_year_empty() {
-        let groups = group_by_year(vec![]);
-        assert!(groups.is_empty());
+    fn describe_counts_posts() {
+        assert_eq!(describe(12, ""), "12 posts");
+        assert_eq!(describe(1, "rust"), "1 post about rust");
+        assert_eq!(describe(0, "cobol"), "Nothing about cobol yet");
     }
 }

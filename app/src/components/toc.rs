@@ -1,57 +1,35 @@
-//! Toc: in-flow table of contents for long posts.
-//!
-//! Renders an `<aside>` block listing h2 anchors with mono uppercase
-//! "ON THIS PAGE" kicker. Conditional: returns an empty view when fewer
-//! than 4 headings are passed (short posts don't need a TOC).
+//! Table of contents for long posts.
 
 use leptos::{
-    either::Either,
-    html::{aside, h3, li, ol},
+    html::{a, h2, li, nav, ol},
     prelude::*,
 };
 
-/// One h2 entry in the TOC.
+/// One section of a post.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TocHeading {
-    /// Display text of the heading.
+    /// Heading text.
     pub text: String,
-    /// Anchor id (without `#` prefix).
+    /// Element id of the heading.
     pub anchor: String,
 }
 
-/// Minimum number of headings required to render the TOC. Posts with fewer
-/// headings get no TOC.
-const TOC_MIN_HEADINGS: usize = 4;
+/// Shorter posts do without.
+const MIN_HEADINGS: usize = 3;
 
-/// Render the TOC, or an empty view if `headings.len() < TOC_MIN_HEADINGS`.
+/// Renders the contents, or nothing for a post with few sections.
 pub fn component(headings: Vec<TocHeading>) -> impl IntoView {
-    if headings.len() < TOC_MIN_HEADINGS {
-        return Either::Left(().into_view());
-    }
-
-    Either::Right(
-        aside()
-            .class("hidden md:block border-l-2 border-accent pl-5 my-8 max-w-prose")
-            .attr("aria-label", "table of contents")
-            .child((
-                h3().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3 mb-3")
-                    .child("On this page"),
-                ol().class("flex flex-col gap-1.5 list-none").child(
-                    headings
-                        .into_iter()
-                        .map(|h| {
-                            li().child(
-                                leptos::html::a()
-                                    .href(format!("#{}", h.anchor))
-                                    .class(
-                                        "text-ink-2 text-sm hover:text-accent transition-colors no-underline",
-                                    )
-                                    .child(h.text),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-            ))
-            .into_view(),
-    )
+    (headings.len() >= MIN_HEADINGS).then(|| {
+        nav().class("toc ui").attr("aria-labelledby", "toc").child((
+            h2().attr("id", "toc").child("On this page"),
+            ol().class("soft").child(
+                headings
+                    .into_iter()
+                    .map(|heading| {
+                        li().child(a().href(format!("#{}", heading.anchor)).child(heading.text))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        ))
+    })
 }

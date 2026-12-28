@@ -7,14 +7,13 @@
 //! - Integrating various sub-components like headers, footers, and page-specific views.
 //! - Handling global error fallbacks.
 
-use crate::components::{error_template, footer, nameplate, pipe_nav};
+use crate::components::{footer, header, not_found};
 #[cfg(feature = "ssr")]
 use leptos::html::{body, head, html, link, meta, script};
 use leptos::prelude::*;
 use leptos_meta::provide_meta_context;
 #[cfg(feature = "ssr")]
 use leptos_meta::{MetaTags, Stylesheet, StylesheetProps, Title, TitleProps};
-use leptos_router::hooks::use_location;
 use leptos_router::{
     ParamSegment, SsrMode, StaticSegment,
     components::{FlatRoutes, Route, Router},
@@ -133,6 +132,9 @@ pub fn shell(options: Arc<LeptosOptions>) -> impl IntoView {
             meta()
                 .name("viewport")
                 .content("width=device-width, initial-scale=1"),
+            meta().name("theme-color").content("#14382f"),
+            preload_font("familjen-grotesk"),
+            preload_font("stix-two-text"),
             // Pre-paint theme attribute setter: runs before stylesheet loads
             script().inner_html(theme_prepaint),
             HydrationScripts(HydrationScriptsProps::builder().options(options).build()),
@@ -167,13 +169,24 @@ pub fn shell(options: Arc<LeptosOptions>) -> impl IntoView {
                     .build(),
             ),
         )),
-        body().class("bg-paper text-ink").child(self::component),
+        body().child(self::component),
     ));
 
     view! {
         <!DOCTYPE html>
         {html_comp}
     }
+}
+
+#[cfg(feature = "ssr")]
+/// Fetches a font every page needs before the stylesheet asks for it.
+fn preload_font(name: &str) -> impl IntoView + use<> {
+    link()
+        .rel("preload")
+        .href(format!("/fonts/{name}-normal.woff2"))
+        .attr("as", "font")
+        .attr("type", "font/woff2")
+        .attr("crossorigin", "anonymous")
 }
 
 /// The root component of the application, responsible for defining the main layout and routing.
@@ -187,42 +200,25 @@ pub fn component() -> impl IntoView {
     view! {
         <Router>
             <a href="#main-content" class="skip-link">"Skip to content"</a>
-            <div class="text-ink font-sans">
-                <header class="relative py-6 px-4 md:px-6 border-b-2 border-rule">
-                    <div class="container mx-auto max-w-5xl flex flex-row flex-wrap justify-between items-center gap-y-4 gap-x-6">
-                        {nameplate::component()}
-                        {move || pipe_nav::component(current_route())}
-                    </div>
-                </header>
-                <main id="main-content" class="container flex flex-col gap-8 px-4 pt-8 pb-16 mx-auto max-w-4xl md:px-0">
-                    <FlatRoutes fallback=|| {
-                        // Handle 404 (Not Found) errors by rendering a specific error template.
-                        let mut outside_errors = Errors::default();
-                        outside_errors.insert_with_default_key(error_template::AppError::NotFound);
-                        error_template::component(Some(outside_errors), None)
-                    }>
-                        <Route path=StaticSegment("") view=home::component ssr=SsrMode::InOrder/>
-                        <Route path=StaticSegment("archive") view=archive::component/>
-                        <Route path=StaticSegment("references") view=references::component/>
-                        <Route path=StaticSegment("about") view=about::component/>
-                        <Route path=StaticSegment("colophon") view=colophon::component/>
-                        <Route path=StaticSegment("contact") view=contact::component/>
-                        <Route path=(StaticSegment("post"), ParamSegment("slug")) view=post::component ssr=SsrMode::Async/>
-                        // /notes is the canonical microblog route (renamed from /activity).
-                        // /activity is 301-redirected at the Axum level. See server/src/main.rs.
-                        <Route path=StaticSegment("notes") view=notes::component/>
-                    </FlatRoutes>
-                </main>
-                {footer::component()}
-            </div>
+            {header::component()}
+            <main id="main-content">
+                // Pages that load data are sent in order, so that they can be read
+                // without JavaScript.
+                <FlatRoutes fallback=not_found::component>
+                    <Route path=StaticSegment("") view=home::component ssr=SsrMode::InOrder/>
+                    <Route path=StaticSegment("archive") view=archive::component ssr=SsrMode::InOrder/>
+                    <Route path=StaticSegment("references") view=references::component ssr=SsrMode::InOrder/>
+                    <Route path=StaticSegment("about") view=about::component/>
+                    <Route path=StaticSegment("colophon") view=colophon::component/>
+                    <Route path=StaticSegment("contact") view=contact::component/>
+                    <Route path=(StaticSegment("post"), ParamSegment("slug")) view=post::component ssr=SsrMode::Async/>
+                    // /activity redirects here. See server/src/main.rs.
+                    <Route path=StaticSegment("notes") view=notes::component ssr=SsrMode::InOrder/>
+                </FlatRoutes>
+            </main>
+            {footer::component()}
         </Router>
     }
-}
-
-/// Returns the current pathname for use by PipeNav's active-state logic.
-fn current_route() -> String {
-    let location = use_location();
-    location.pathname.get()
 }
 
 #[cfg(test)]

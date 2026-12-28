@@ -1,99 +1,100 @@
 # Design Decisions: 0.2.0 Redesign
 
-A record of the design direction chosen for the alexthola.com redesign, the
-alternatives weighed, and why. The token values themselves live in the `@theme`
-block of [`style/tailwind.css`](../style/tailwind.css).
+Why the site looks the way it does, and the rules for keeping it that way. The
+values live in the `@theme` block of
+[`style/tailwind.css`](../style/tailwind.css).
 
-## Context
+## The Idea
 
-The redesign targeted four qualities: slick, simple, modern, elegant. Three
-principles came out of studying other sites and became the floor for any
-direction:
+The site is called *coxeterelement*. A Coxeter element is the product of every
+mirror in a kaleidoscope. Applied to a root system seen from the right
+direction, it turns the whole picture by one step, so one wedge, repeated, draws
+all of it.
 
-1. **Off-white ground, never pure white** (`#ecedef` here).
-2. **One accent color** reused for hover, current-state, rules, and underlines.
-3. **Typographic role-splits**: display ≠ body ≠ meta, with mono carrying
-   metadata weight instead of icons.
+That is the site's one ornament, and everything else stays quiet around it:
 
-## Decision
+- The home page shows E8: 240 points, 6,720 lines, 30 wedges. The wedges fan out
+  from one when the page loads. Nothing else on the site moves by itself.
+- Each post gets a smaller figure (D5 to D8, E6 or E7), chosen by its slug.
+- The 404 page shows E6 with a wedge missing.
 
-**Direction D: Dual-Mode Editorial Engineer.** A light-first design with
-full dark-mode parity from day one, built from these moves:
+[`app/src/components/figure.rs`](../app/src/components/figure.rs) computes them.
+It draws one wedge and repeats it with SVG `<use>`, which keeps E8 under 15 KB.
+Its tests check the number of roots and lines against the known values.
 
-- **Type**: display serif for H1–H2, sans body (variable, ~470 weight), mono for
-  meta and code: the editorial-engineer pairing.
-- **Accent**: burgundy `#7a2942`, warm enough to carry editorial weight and a
-  clean break from the old `#ffef5c` yellow.
-- **Color modes**: light and dark both designed first-class, tokens declared in
-  the Tailwind v4 `@theme` block, accent contrast verified at ≥4.5:1 in both.
-- **Distinctive moves (non-negotiable)**: italic-accented nameplate, date-stamp
-  post-list tiles, accent-underline prose links, and the `↗` outbound glyph.
-  Without these, the design reads as a generic template.
+The figures are chalk on a board, so every page opens with a chalkboard band that
+holds the header and title. The board is the same in both themes.
 
-Supporting decisions:
+## Color
 
-| Decision | Resolution |
-|----------|-----------|
-| Accent color | Burgundy `#7a2942` (light) / `#c47c80` (dark, 5.7:1 AA) |
-| Body type | Hybrid: serif headings, sans body, mono meta/code |
-| `/activity` route | Promoted to a top-level `/notes` microblog |
-| Header chrome | Unfixed: scrolls with the page so the reading column breathes |
-| Newsletter | Slot designed, integration deferred |
+| Token | Light | Dark | Use |
+|-------|-------|------|-----|
+| `board` | `#14382f` | same | The band at the top of every page |
+| `chalk` | `#f0f5ec` | same | Text on the board |
+| `dust` | `#a9c2b4` | same | Secondary text and figure lines on the board |
+| `yellow` | `#f6d155` | same | Points, links and focus on the board |
+| `paper` | `#eef3f0` | `#0c241e` | Page background |
+| `paper-2` | `#dde7e1` | `#14382f` | Quotes, fields, notices, footer |
+| `ink` | `#10261f` | `#e6efe7` | Text |
+| `ink-2` | `#486056` | `#a3bbae` | Dates, summaries, captions |
+| `link` | `#2143b8` | `#a9c1ff` | Links and focus |
+| `code` | `#0f2c25` | `#081914` | Code blocks |
 
-## Usage Rules
+Text needs a contrast of at least 4.5:1. Current ratios:
 
-- Components use token utilities (`bg-paper`, `text-accent`, `border-rule`),
-  never `bg-[#hex]`. `make lint-tokens` enforces this. Add a token only when no
-  existing one has the role.
-- Text needs 4.5:1 contrast against `--color-paper`. Current ratios:
+| Text | On | Light | Dark |
+|------|----|-------|------|
+| `chalk` | `board` | 11.5 | 11.5 |
+| `dust` | `board` | 6.7 | 6.7 |
+| `yellow` | `board` | 8.6 | 8.6 |
+| `ink` | `paper` | 14.1 | 13.8 |
+| `ink-2` | `paper` | 6.0 | 7.9 |
+| `link` | `paper` | 7.3 | 9.1 |
+| `ink` | `paper-2` | 12.5 | 10.9 |
+| `ink-2` | `paper-2` | 5.3 | 6.2 |
+| `link` | `paper-2` | 6.4 | 7.1 |
 
-  | Token | Light | Dark | Use |
-  |-------|-------|------|-----|
-  | `ink` | 16.9 | 15.6 | Primary text |
-  | `ink-2` | 12.3 | 10.1 | Secondary text |
-  | `ink-3` | 5.6 | 5.5 | Muted text, mono kickers |
-  | `ink-4` | 2.8 | 2.8 | Fails AA: separators and other decoration only |
-  | `accent` | 8.1 | 5.7 | Links, hover, current state |
+## Type
 
-- Body text uses `"wght" 470`, a deliberate step between regular and medium.
-- Post permalinks (`/post/:slug`), `/contact` and `/references` must not change.
-  `/activity` redirects to `/notes` with a 301.
-- Raw markdown is served at `/post/:slug/raw.md` because Axum 0.8 does not allow
-  a literal suffix after a path parameter in the same segment.
+- **Familjen Grotesk** for headings and interface text. It has enough character
+  at large sizes to carry a page alone.
+- **STIX Two Text** for reading. It was drawn for scientific publishing and sits
+  well next to the KaTeX formulas in posts.
+- **Spline Sans Mono** for code, and only code.
+
+The fonts are served from `public/fonts/` with their licenses. The security
+policy only allows fonts from this site, so a font from Google Fonts will not
+load, and nothing on the page will say so.
+
+## Rules
+
+- Everything is left-aligned. Text columns stay under about 75 characters.
+- Separate things with space. No hairline rules between list items, no cards, no
+  rounded corners, no shadows, no gradients.
+- Sentence case everywhere. No all-caps labels, middle dots, pipes or arrows.
+- Links are underlined. On the board they are yellow, elsewhere blue.
+- Dates are written out, as in "April 29, 2026". The API returns ISO timestamps
+  and `components/date.rs` formats them.
+- Messages say what happened and what to do next. An empty list and a failed
+  request are different messages.
+- Colors come from tokens. `make lint-tokens` rejects `bg-[#hex]` in components.
+- Links to feeds and `raw.md` need `rel="external"`, or the router treats them as
+  pages and shows a 404.
+- Addresses of posts, `/contact` and `/references` must not change. `/activity`
+  redirects to `/notes`.
+- Raw Markdown is at `/post/:slug/raw.md` because Axum 0.8 does not allow a
+  literal suffix after a path parameter in the same segment.
+
+`.claude/skills/coxeterelement-brand/SKILL.md` gives coding agents a short
+version of this page.
 
 ## Alternatives Considered
 
-The four directions were scored across eleven criteria. Direction D scored
-highest on the four target adjectives and was the only one to land all four
-without compromise.
-
-- **A: Quiet Editorial** (serif-led, light-only V1). Strong on
-  simple and elegant, weak on modern. Light-only would have left the dark-mode
-  backlog half-done, and a serif body fights Rust code snippets.
-- **B: Warm Engineer** (single variable sans, keeps yellow).
-  Closest to the existing identity and lowest migration shock, but weakest on
-  elegant. Without distinctive moves it reads as "another competent Tailwind
-  blog."
-- **C: Indieweb Maximal** (text-first, no sans face). Strongest on simple and
-  elegant but weakest on modern: lacking a sans face, dark mode, and a newsletter
-  slot made it the hardest to evolve, and it read as deliberately retro for a
-  consulting brand.
-
-## Consequences
-
-Direction D carries the highest implementation cost of the four (two color
-modes, three font families, and a token system take more iterations), but the
-marginal effort over the alternatives is small and the token system pays back on
-every future feature. The accepted trade-offs and their mitigations:
-
-- **Higher token discipline** → a lint rule fails the build on arbitrary
-  `bg-[#hex]` values in components.
-- **Three webfont families (~200KB)** → one Google Fonts stylesheet
-  with `display=swap`. (The previous site shipped ~600KB across 28 Poppins files, so
-  this is a net reduction.)
-- **Two color modes designed up front** → both accent variants and their contrast
-  ratios were computed before any component was touched.
-
-The redesign was scoped tightly: theme-toggle UI polish, newsletter integration,
-JSON Feed, comments, and a syntax-highlighting overhaul were all explicitly
-deferred.
+- **Dual-Mode Editorial Engineer**, the first version on this branch: a display
+  serif in italics, burgundy accents, hairline rules and small tracked capitals.
+  It was replaced because it looked like many other generated editorial themes,
+  and nothing in it belonged to this site in particular.
+- **A raster image or canvas for the figure.** SVG stays sharp, takes its colors
+  from the stylesheet, and is there before any script runs.
+- **A dark-only site.** The board works on both grounds, and long posts are easier
+  to read on a light one for many people.

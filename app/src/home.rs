@@ -1,194 +1,151 @@
-//! Home page: the editorial entry point.
-//!
-//! Layout:
-//!   1. Featured post (DateStamp Featured, title, excerpt, and meta)
-//!   2. Recent posts list (PostListRow Default × 5-7)
-//!   3. + archive → link
-//!   4. Latest notes strip (3 most recent)
-//!   5. + notes → link
-//!   6. TagStrip filter (filters the recent posts list reactively)
-
-extern crate alloc;
-use alloc::vec::Vec;
+//! Home page: the newest post on the board, then recent writing, notes and topics.
 
 use leptos::{
-    html::{div, p, span},
+    html::{a, aside, div, h1, h2, p, section},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
 use leptos_router::components::{A, AProps};
 
 use crate::api::{select_activities, select_posts, select_tags};
-use crate::components::{
-    loader,
-    post_list_row::{self, PostListSize},
-    tag_strip,
-};
+use crate::components::{date, figure, load_failed, page_head, post_row};
+use crate::notes;
 use crate::types::Post;
 
+/// Posts listed below the newest one.
+const RECENT_POSTS: usize = 6;
+/// Notes shown beside them.
+const RECENT_NOTES: usize = 3;
+
 /// Renders the home page.
-#[expect(clippy::too_many_lines)]
 pub fn component() -> impl IntoView {
-    let selected_tags = RwSignal::new(Vec::<String>::new());
-
-    // All available tags for the inline category strip
-    let tags = Resource::new_blocking(
-        || (),
-        move |()| async move { select_tags().await.unwrap_or_default() },
-    );
-
-    // Posts filtered by selected tags: first item becomes Featured, rest are recent
-    let posts = Resource::new(
-        move || selected_tags.get(),
-        move |selected_tags| async move { select_posts(selected_tags).await },
-    );
-
-    // Latest 3 notes (page 0 returns up to 10; we slice to 3)
+    let posts = Resource::new_blocking(|| (), |()| select_posts(Vec::new()));
     let notes = Resource::new_blocking(
         || (),
-        move |()| async move { select_activities(0).await.unwrap_or_default() },
+        |()| async { select_activities(0).await.unwrap_or_default() },
+    );
+    let tags = Resource::new_blocking(
+        || (),
+        |()| async { select_tags().await.unwrap_or_default() },
     );
 
-    div().class("flex flex-col gap-12").child((
+    let page = move || {
+        let (mut notes, tags) = (notes.get()?, tags.get()?);
+        let mut posts = match posts.get()? {
+            Ok(posts) => posts.into_iter(),
+            Err(_) => {
+                return Some(
+                    (
+                        page_head::component("Alex Thola", INTRODUCTION),
+                        div().class("wrap page").child(load_failed("The posts")),
+                    )
+                        .into_any(),
+                );
+            }
+        };
+        let newest = posts.next();
+        let recent: Vec<Post> = posts.take(RECENT_POSTS).collect();
+        // The posts themselves are already on this page.
+        notes.retain(|note| !note.announces_post());
+        notes.truncate(RECENT_NOTES);
+
+        Some(
+            (
+                board(newest),
+                div().class("wrap page home-columns").child((
+                    section().child((
+                        h2().child("Recent writing"),
+                        div().class("stack").child(
+                            recent
+                                .into_iter()
+                                .map(|post| post_row::component(post, true))
+                                .collect::<Vec<_>>(),
+                        ),
+                        p().class("ui more").child(more("/archive", "All writing")),
+                    )),
+                    aside().child((
+                        section().child((
+                            h2().child("About"),
+                            p().child(INTRODUCTION),
+                            p().class("ui mt-3").child(more("/about", "More about me")),
+                        )),
+                        (!notes.is_empty()).then(|| {
+                            section().child((
+                                h2().child("Notes"),
+                                div()
+                                    .class("stack-tight")
+                                    .child(notes.into_iter().map(notes::brief).collect::<Vec<_>>()),
+                                p().class("ui mt-5").child(more("/notes", "All notes")),
+                            ))
+                        }),
+                        (!tags.is_empty()).then(|| {
+                            section().child((
+                                h2().child("Topics"),
+                                div().class("topics ui").child(
+                                    tags.into_keys()
+                                        .map(|tag| {
+                                            a().href(format!("/archive?tag={tag}"))
+                                                .class("link")
+                                                .child(tag)
+                                        })
+                                        .collect::<Vec<_>>(),
+                                ),
+                            ))
+                        }),
+                    )),
+                )),
+            )
+                .into_any(),
+        )
+    };
+
+    (
         Title(
             TitleProps::builder()
                 .text("Alex Thola | Tech Insights & Consulting")
                 .build(),
         ),
-        // Posts (featured, recent, and archive link)
         Suspense(
             SuspenseProps::builder()
-                .fallback(loader::component)
-                .children(TypedChildren::to_children(move || {
-                    move || {
-                        let post_list: Vec<Post> = posts
-                            .get()
-                            .and_then(Result::ok)
-                            .unwrap_or_default();
-
-                        if post_list.is_empty() {
-                            return div().class(
-                                "font-mono text-xs uppercase tracking-[0.08em] text-ink-3 py-12 text-center",
-                            ).child("No posts match the selected tags.").into_any();
-                        }
-
-                        let featured = post_list[0].clone();
-                        let recent: Vec<Post> = post_list[1..].iter().take(7).cloned().collect();
-                        let recent_len = recent.len();
-
-                        div().class("flex flex-col").child((
-                            // Featured post: full bleed within reading column
-                            div()
-                                .class("border-b border-rule-soft pb-2 mb-2")
-                                .child(post_list_row::component(
-                                    featured,
-                                    PostListSize::Featured,
-                                    false,
-                                )),
-                            // Recent posts list
-                            div().class("flex flex-col").child(
-                                recent
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(i, post)| {
-                                        post_list_row::component(
-                                            post,
-                                            PostListSize::Default,
-                                            i < recent_len.saturating_sub(1),
-                                        )
-                                    })
-                                    .collect::<Vec<_>>(),
-                            ),
-                            // Archive link
-                            div().class("flex justify-end mt-2").child(
-                                A(AProps::builder()
-                                    .href("/archive".to_string())
-                                    .children(ToChildren::to_children(move || {
-                                        span()
-                                            .class("font-mono text-xs uppercase tracking-[0.08em] text-ink-3 hover:text-accent transition-colors")
-                                            .child("+ archive →")
-                                    }))
-                                    .build()),
-                            ),
-                        )).into_any()
-                    }
-                }))
+                .fallback(page_head::loading)
+                .children(TypedChildren::to_children(move || page))
                 .build(),
         ),
-        // Latest notes strip
-        Suspense(
-            SuspenseProps::builder()
-                .fallback(|| ())
-                .children(TypedChildren::to_children(move || {
-                    move || {
-                        let note_list = notes.get().unwrap_or_default();
-                        if note_list.is_empty() {
-                            return div().into_any();
-                        }
-                        let three: Vec<_> = note_list.into_iter().take(3).collect();
-                        div().class("flex flex-col gap-3 pt-8 border-t-2 border-rule").child((
-                            // Section kicker
-                            p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-                                .child("notes: recent"),
-                            // Note rows
-                            div().class("flex flex-col").child(
-                                three
-                                    .into_iter()
-                                    .map(|note| {
-                                        let tag = note.tags.first().cloned().unwrap_or_default();
-                                        div()
-                                            .class("py-3 border-b border-rule-soft last:border-b-0 flex flex-col gap-1")
-                                            .child((
-                                                p().class("text-ink-2 text-base line-clamp-2")
-                                                    .child(note.content.clone()),
-                                                p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4")
-                                                    .child((
-                                                        note.origin().map(|origin| format!("{origin} · ")),
-                                                        note.created_at.date().to_string(),
-                                                        if !tag.is_empty() {
-                                                            Some(format!(" · #{}", tag))
-                                                        } else {
-                                                            None
-                                                        },
-                                                    )),
-                                            ))
-                                    })
-                                    .collect::<Vec<_>>(),
-                            ),
-                            // Notes link
-                            div().class("flex justify-end").child(
-                                A(AProps::builder()
-                                    .href("/notes".to_string())
-                                    .children(ToChildren::to_children(move || {
-                                        span()
-                                            .class("font-mono text-xs uppercase tracking-[0.08em] text-ink-3 hover:text-accent transition-colors")
-                                            .child("+ notes →")
-                                    }))
-                                    .build()),
-                            ),
-                        )).into_any()
-                    }
-                }))
-                .build(),
-        ),
-        // Tag filter strip
-        Suspense(
-            SuspenseProps::builder()
-                .fallback(|| ())
-                .children(TypedChildren::to_children(move || {
-                    move || {
-                        let tag_list: Vec<(String, u32)> = tags
-                            .get()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(k, v)| (k, v as u32))
-                            .collect();
-                        div()
-                            .class("pt-6 border-t border-rule-soft")
-                            .child(tag_strip::component(tag_list, selected_tags))
-                    }
-                }))
-                .build(),
-        ),
-    ))
+    )
+}
+
+const INTRODUCTION: &str = "I'm a staff software engineer working on Rust, distributed systems \
+    and observability. I write here about what holds up in practice.";
+
+/// The newest post, large, with the E8 figure behind it.
+fn board(newest: Option<Post>) -> impl IntoView {
+    let text = match newest {
+        Some(post) => {
+            let title = post.title;
+            (
+                h1().child(A(AProps::builder()
+                    .href(format!("/post/{}", post.slug.unwrap_or_default()))
+                    .children(ToChildren::to_children(move || title))
+                    .build())),
+                p().class("lead").child(post.summary),
+                p().class("ui soft meta")
+                    .child(("Newest post, ", date::component(&post.created_at, true))),
+            )
+                .into_any()
+        }
+        None => (
+            h1().child("Nothing published yet"),
+            p().class("lead").child("The first post will appear here."),
+        )
+            .into_any(),
+    };
+    section().class("board page-head home-head").child(
+        div()
+            .class("wrap")
+            .child((div().class("text").child(text), figure::home())),
+    )
+}
+
+fn more(href: &'static str, label: &'static str) -> impl IntoView {
+    a().href(href).class("link").child(label)
 }

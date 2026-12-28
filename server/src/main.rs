@@ -14,9 +14,10 @@ use app::{component, shell, types::AppState};
 use axum::{
     Router,
     body::Body,
-    http::{Request, StatusCode},
+    http::{HeaderValue, Request, StatusCode, header},
+    middleware::map_response,
     response::{Json, Redirect, Response},
-    routing::{any, get},
+    routing::{any, get, get_service},
 };
 use dotenvy::dotenv;
 use leptos::logging;
@@ -62,6 +63,18 @@ fn moved_endpoints() -> Router<AppState> {
         .fold(Router::new(), |router, (from, to)| {
             router.route(from, any(move || async move { Redirect::temporary(to) }))
         })
+}
+
+/// Lets browsers keep a font, so that only the first page load counts it
+/// against the visitor's rate limit.
+async fn cache_for_a_month(mut response: Response) -> Response {
+    if !response.status().is_client_error() {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=2592000"),
+        );
+    }
+    response
 }
 
 fn choose_site_addr(
@@ -313,7 +326,11 @@ async fn main() {
                     .nest_service("/public", ServeDir::new(leptos_options.site_root.as_ref())) // General public assets
                     .nest_service(
                         "/fonts", // Web fonts
-                        ServeDir::new(format!("{}/fonts", leptos_options.site_root.as_ref())),
+                        get_service(ServeDir::new(format!(
+                            "{}/fonts",
+                            leptos_options.site_root.as_ref()
+                        )))
+                        .layer(map_response(cache_for_a_month)),
                     )
                     // Apply Tower-HTTP middleware layers.
                     .layer(
@@ -398,8 +415,18 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::choose_site_addr;
+    use super::{Body, Response, StatusCode, cache_for_a_month, choose_site_addr, header};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    #[tokio::test]
+    async fn fonts_are_cached_and_missing_ones_are_not() {
+        for (status, cached) in [(StatusCode::OK, true), (StatusCode::NOT_FOUND, false)] {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = status;
+            let headers = cache_for_a_month(response).await.headers().clone();
+            assert_eq!(headers.contains_key(header::CACHE_CONTROL), cached);
+        }
+    }
 
     #[test]
     fn choose_site_addr_prefers_leptos_site_addr_env() {

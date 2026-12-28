@@ -1,15 +1,20 @@
-//! This module serves as a container for various reusable UI components used throughout the application.
-//!
-//! Each sub-module within `components` defines a specific UI element or template,
-//! such as error pages, headers, icons, or loading indicators.
+//! Pieces shared between pages.
 
-pub mod date_stamp;
-pub mod error_template;
+pub mod date;
+pub mod figure;
 pub mod footer;
-pub mod icons;
-pub mod loader;
-pub mod nameplate;
-pub mod pipe_nav;
-pub mod post_list_row;
-pub mod tag_strip;
+pub mod header;
+pub mod not_found;
+pub mod page_head;
+pub mod post_row;
 pub mod toc;
+
+use leptos::{html::p, prelude::*};
+
+/// Shown in place of content that failed to load.
+pub fn load_failed(what: &str) -> AnyView {
+    p().class("notice")
+        .attr("role", "alert")
+        .child(format!("{what} didn't load. Reload the page to try again."))
+        .into_any()
+}

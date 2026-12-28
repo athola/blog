@@ -70,7 +70,6 @@ fn query_error(error: impl std::fmt::Display) -> ServerFnError {
 ///
 /// Posts can be filtered by a list of tags. If no tags are provided,
 /// all published posts are returned. Posts are ordered by creation date (descending).
-/// The `created_at` timestamp is also formatted for display.
 ///
 /// # Arguments
 ///
@@ -83,12 +82,10 @@ fn query_error(error: impl std::fmt::Display) -> ServerFnError {
 pub async fn select_posts(
     #[server(default)] tags: Vec<String>,
 ) -> Result<Vec<Post>, ServerFnError> {
-    use chrono::{DateTime, Utc};
-
     let db = &*database();
 
     // Use parameterized queries to prevent SQL injection
-    let mut posts: Vec<Post> = if tags.is_empty() {
+    let posts: Vec<Post> = if tags.is_empty() {
         let mut query = retry_async("select_posts", RetryConfig::default(), || async {
             db.query(
                 "SELECT *, author.* FROM post WHERE is_published = true ORDER BY created_at DESC",
@@ -121,15 +118,6 @@ pub async fn select_posts(
         .map_err(database_error)?;
         query.take(0).map_err(query_error)?
     };
-    for post in &mut posts.iter_mut() {
-        if let Ok(parsed_date) = DateTime::parse_from_rfc3339(&post.created_at) {
-            let date_time = parsed_date.with_timezone(&Utc);
-            let naive_date = date_time.date_naive();
-            let formatted_date = naive_date.format("%b %-d, %Y").to_string();
-            post.created_at = formatted_date.into();
-        }
-    }
-
     Ok(posts)
 }
 
@@ -166,8 +154,7 @@ pub async fn select_tags() -> Result<BTreeMap<String, usize>, ServerFnError> {
 
 /// Fetches a single blog post by its slug.
 ///
-/// The post's content is processed from Markdown to HTML, and the `created_at`
-/// timestamp is formatted for display.
+/// The post's content is processed from Markdown to HTML.
 ///
 /// # Arguments
 ///
@@ -175,21 +162,17 @@ pub async fn select_tags() -> Result<BTreeMap<String, usize>, ServerFnError> {
 ///
 /// # Returns
 ///
-/// A `Result` containing a `Post` on success, or a `ServerFnError` if the post
-/// is not found or a database error occurs.
+/// A `Result` containing a `Post` on success, `ServerFnError::Request` if there
+/// is no such post, or another `ServerFnError` if a database error occurs.
 #[server(endpoint = "/post")]
 pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
-    use chrono::{DateTime, Utc};
     use markdown::process_markdown;
 
     let db = &*database();
 
     // Validate slug format as secondary defense layer
     if !is_valid_slug(&slug, MAX_SLUG_LEN) {
-        return Err(server_error(format!(
-            "Invalid slug format: '{}'",
-            slug.chars().take(50).collect::<String>()
-        )));
+        return Err(ServerFnError::Request("Post not found".to_owned()));
     }
 
     // Use parameterized query to prevent SQL injection
@@ -207,16 +190,10 @@ pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
     let mut post = match post.first() {
         Some(first_post) => first_post.clone(),
         None => {
-            return Err(ServerFnError::Request(
-                "Failed to retrieve first post".to_owned(),
-            ));
+            return Err(ServerFnError::Request("Post not found".to_owned()));
         }
     };
 
-    let date_time = DateTime::parse_from_rfc3339(&post.created_at)?.with_timezone(&Utc);
-    let naive_date = date_time.date_naive();
-    let formatted_date = naive_date.format("%b %-d").to_string();
-    post.created_at = formatted_date.into();
     post.body = process_markdown(&post.body)?;
 
     Ok(post)

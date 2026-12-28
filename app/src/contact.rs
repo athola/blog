@@ -1,148 +1,114 @@
-//! Contact page: form only.
-//!
-//! Layout:
-//!   1. Page title in italic display ("contact")
-//!   2. Lead paragraph
-//!   3. Contact form (name / email / subject / message)
-//!
-//! The whoami / bio / social links that previously lived here moved to
-//! /about (see app/src/about.rs).
+//! Contact form.
 
 use leptos::{
     ev,
-    html::{div, form, h1, h2, input, label, p, section, textarea},
+    html::{a, button, div, form, input, label, p, textarea},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
 
 use crate::api::{ContactRequest, contact};
+use crate::components::page_head;
 
-/// Renders the contact page.
+/// Renders the /contact route.
 pub fn component() -> impl IntoView {
-    let state = RwSignal::new(ContactRequest::default());
-    let sent = RwSignal::new(false);
-    let loader = RwSignal::new(false);
-    let submit = Action::new(move |data: &ContactRequest| {
-        loader.set(true);
-        let data = data.clone();
+    let message = RwSignal::new(ContactRequest::default());
+    let send = Action::new(move |request: &ContactRequest| {
+        let request = request.clone();
         async move {
-            let _ = contact(data).await;
-            state.set(ContactRequest::default());
-            sent.set(true);
-            loader.set(false);
+            let sent = contact(request).await.is_ok();
+            if sent {
+                message.set(ContactRequest::default());
+            }
+            sent
         }
     });
+    let sending = send.pending();
+    let sent = send.value();
 
-    div().class("flex flex-col gap-12").child((
-        Title(
-            TitleProps::builder()
-                .text("Contact | Alex Thola")
-                .build(),
+    (
+        Title(TitleProps::builder().text("Contact | Alex Thola").build()),
+        page_head::component(
+            "Contact",
+            "Write to me about Rust consulting, technical review, or speaking. I read every message.",
         ),
-        // Page header
-        section().class("flex flex-col gap-3").child((
-            h1().class("font-display italic text-4xl sm:text-5xl font-medium text-ink leading-tight tracking-tight")
-                .child("contact"),
-            p().class("text-ink-2 text-base leading-relaxed max-w-prose")
-                .child("Get in touch about Rust consulting, technical review, or speaking engagements. I read every message."),
-        )),
-        // Form
-        section().class("flex flex-col gap-6").child((
-            h2().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-                .child("send a message"),
+        div().class("wrap page").child(
             form()
-                .class("flex flex-col gap-4")
-                .on(ev::submit, move |ev| {
-                    ev.prevent_default();
-                    let _ = submit.dispatch(state.get());
+                .class("form")
+                .on(ev::submit, move |event| {
+                    event.prevent_default();
+                    send.dispatch(message.get_untracked());
                 })
                 .child((
-                    div().class("grid grid-cols-1 sm:grid-cols-2 gap-4").child((
-                        labeled_input("name", "Your name", "text", "name", state, |s, v| s.name = v),
-                        labeled_input("email", "Your email", "email", "email", state, |s, v| s.email = v),
+                    div().class("form-pair").child((
+                        field("Name", "name", "text", "name", move |text| {
+                            message.update(|m| m.name = text);
+                        }, move || message.get().name),
+                        field("Email", "email", "email", "email", move |text| {
+                            message.update(|m| m.email = text);
+                        }, move || message.get().email),
                     )),
-                    labeled_input("subject", "Subject", "text", "subject", state, |s, v| s.subject = v),
-                    labeled_textarea("message", "Your message", state, |s, v| s.message = v),
-                    leptos::html::button()
+                    field("Subject", "subject", "text", "off", move |text| {
+                        message.update(|m| m.subject = text);
+                    }, move || message.get().subject),
+                    label().class("field ui").child((
+                        "Message",
+                        textarea()
+                            .attr("name", "message")
+                            .attr("rows", "8")
+                            .attr("required", "true")
+                            .prop("value", move || message.get().message)
+                            .on(ev::input, move |event| {
+                                message.update(|m| m.message = event_target_value(&event));
+                            }),
+                    )),
+                    button()
+                        .class("button")
                         .attr("type", "submit")
-                        .class("self-start font-mono text-xs uppercase tracking-[0.08em] bg-accent text-paper py-3 px-6 hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50")
+                        .prop("disabled", move || sending.get())
                         .child(move || {
-                            if loader.get() {
-                                "sending…".to_string()
+                            if sending.get() {
+                                "Sending message"
                             } else {
-                                "send message".to_string()
+                                "Send message"
                             }
                         }),
-                    Show(
-                        ShowProps::builder()
-                            .when(move || sent.get())
-                            .fallback(|| ())
-                            .children(ToChildren::to_children(|| {
-                                p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-accent")
-                                    .child("✓ message sent. i'll get back to you shortly.")
-                            }))
-                            .build(),
-                    ),
+                    div().attr("role", "status").child(move || {
+                        let sent = sent.get().filter(|_| !sending.get())?;
+                        Some(p().class("notice").child(if sent {
+                            "Message sent. I'll reply by email.".into_any()
+                        } else {
+                            (
+                                "Your message wasn't sent, and is still in the form. Check the email address and try again, or reach me on ",
+                                a().href("https://www.linkedin.com/in/alexthola")
+                                    .class("link")
+                                    .child("LinkedIn"),
+                                ".",
+                            )
+                                .into_any()
+                        }))
+                    }),
                 )),
-        )),
-    ))
+        ),
+    )
 }
 
-/// Helper that renders a labeled `<input>` bound to one field of `ContactRequest`.
-fn labeled_input(
-    id: &'static str,
-    placeholder: &'static str,
-    input_type: &'static str,
+fn field(
+    text: &'static str,
+    name: &'static str,
+    kind: &'static str,
     autocomplete: &'static str,
-    state: RwSignal<ContactRequest>,
-    setter: impl Fn(&mut ContactRequest, String) + Copy + 'static,
+    on_input: impl Fn(String) + 'static,
+    value: impl Fn() -> String + Send + 'static,
 ) -> impl IntoView {
-    div().class("flex flex-col gap-1").child((
-        label()
-            .attr("for", id)
-            .class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-            .child(placeholder),
+    label().class("field ui").child((
+        text,
         input()
-            .attr("id", id)
-            .attr("name", id)
-            .attr("type", input_type)
+            .attr("name", name)
+            .attr("type", kind)
             .attr("autocomplete", autocomplete)
             .attr("required", "true")
-            .class("py-3 px-4 w-full bg-paper-2 border border-rule-soft text-ink placeholder-ink-4 font-sans focus:outline-none focus:border-accent transition-colors")
-            .prop("value", move || match id {
-                "name" => state.get().name,
-                "email" => state.get().email,
-                "subject" => state.get().subject,
-                _ => String::new(),
-            })
-            .on(ev::input, move |ev| {
-                let v = event_target_value(&ev);
-                state.update(|s| setter(s, v));
-            }),
-    ))
-}
-
-fn labeled_textarea(
-    id: &'static str,
-    placeholder: &'static str,
-    state: RwSignal<ContactRequest>,
-    setter: impl Fn(&mut ContactRequest, String) + Copy + 'static,
-) -> impl IntoView {
-    div().class("flex flex-col gap-1").child((
-        label()
-            .attr("for", id)
-            .class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-            .child(placeholder),
-        textarea()
-            .attr("id", id)
-            .attr("name", id)
-            .attr("rows", "6")
-            .attr("required", "true")
-            .class("py-3 px-4 w-full bg-paper-2 border border-rule-soft text-ink placeholder-ink-4 font-sans focus:outline-none focus:border-accent transition-colors resize-y")
-            .prop("value", move || state.get().message)
-            .on(ev::input, move |ev| {
-                let v = event_target_value(&ev);
-                state.update(|s| setter(s, v));
-            }),
+            .prop("value", value)
+            .on(ev::input, move |event| on_input(event_target_value(&event))),
     ))
 }

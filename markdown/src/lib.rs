@@ -59,20 +59,18 @@ fn escape_html(input: &str) -> String {
     out
 }
 
-/// Centered `<img>` wrapper shared by the markdown image pre-pass and the
-/// pulldown-cmark `Tag::Image` branch. SVGs are colour-inverted for dark mode.
+/// `<img>` wrapper shared by the markdown image pre-pass and the pulldown-cmark
+/// `Tag::Image` branch. The stylesheet inverts `diagram` images in dark mode.
 fn center_image_html(img_path: &str, img_format: &str) -> String {
-    let extra_style = if img_format == "svg" {
-        "filter: invert(100%); width: 100%;"
+    let class = if img_format == "svg" {
+        "diagram"
     } else {
-        "width: 100%;"
+        "picture"
     };
-    format!(
-        r#"<div style="display: flex; justify-content: center;"><img src="{img_path}" style="{extra_style}"></div>"#
-    )
+    format!(r#"<figure><img src="{img_path}" class="{class}" alt=""></figure>"#)
 }
 
-/// Rewrites Markdown image syntax into centered HTML, borrowing the input
+/// Rewrites Markdown image syntax into HTML, borrowing the input
 /// unchanged when it contains no images (the common case).
 fn preprocess_images(markdown: &str) -> Cow<'_, str> {
     static RE_IMG: LazyLock<Regex> = LazyLock::new(|| {
@@ -102,6 +100,27 @@ fn preprocess_images(markdown: &str) -> Cow<'_, str> {
     Cow::Owned(result)
 }
 
+/// Turns heading text into an element id that is not in `taken`.
+fn unique_anchor(title: &str, taken: &[String]) -> String {
+    let words: Vec<String> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let base = if words.is_empty() {
+        "section".to_string()
+    } else {
+        words.join("-")
+    };
+    let mut anchor = base.clone();
+    let mut copy = 2;
+    while taken.contains(&anchor) {
+        anchor = format!("{base}-{copy}");
+        copy += 1;
+    }
+    anchor
+}
+
 /// Syntax-highlights a single fenced code block into inline-styled HTML.
 fn highlight_code_block(
     content: &str,
@@ -116,14 +135,13 @@ fn highlight_code_block(
 
     // Pre-allocate capacity to avoid reallocations
     let mut highlighted_html = String::with_capacity(content.len() * 3);
-    highlighted_html.push_str(
-        r#"<pre style="background-color: #2b303b; padding: 8px; border-radius: 8px"><code>"#,
-    );
+    highlighted_html.push_str("<pre><code>");
 
     for line in content.lines() {
         let ranges = h.highlight_line(line, ps)?;
         let escaped = styled_line_to_highlighted_html(&ranges, IncludeBackground::No)?;
-        highlighted_html.push_str(&escaped);
+        // The theme's comment gray is too faint to read on the code background.
+        highlighted_html.push_str(&escaped.replace("#747369", "#a9c2b4"));
         highlighted_html.push('\n');
     }
     highlighted_html.push_str("</code></pre>");
@@ -154,6 +172,9 @@ pub fn process_markdown(markdown: &str) -> Result<String, ServerFnError> {
     let mut code_block_content = String::new();
     let mut in_code_block = false;
     let mut skip_image = false;
+    // Where the open heading started in `events`, and its text so far.
+    let mut heading: Option<(usize, String)> = None;
+    let mut anchors = Vec::new();
 
     for event in TextMergeStream::new(parser) {
         match event {
@@ -181,8 +202,31 @@ pub fn process_markdown(markdown: &str) -> Result<String, ServerFnError> {
                 if in_code_block {
                     code_block_content.push_str(&text);
                 } else {
+                    if let Some((_, title)) = &mut heading {
+                        title.push_str(&text);
+                    }
                     events.push(Event::Text(text));
                 }
+            }
+            Event::Code(text) => {
+                if let Some((_, title)) = &mut heading {
+                    title.push_str(&text);
+                }
+                events.push(Event::Code(text));
+            }
+            Event::Start(tag @ Tag::Heading { .. }) => {
+                heading = Some((events.len(), String::new()));
+                events.push(Event::Start(tag));
+            }
+            Event::End(TagEnd::Heading(level)) => {
+                if let Some((start, title)) = heading.take()
+                    && let Event::Start(Tag::Heading { id, .. }) = &mut events[start]
+                {
+                    let anchor = unique_anchor(&title, &anchors);
+                    *id = Some(CowStr::from(anchor.clone()));
+                    anchors.push(anchor);
+                }
+                events.push(Event::End(TagEnd::Heading(level)));
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let img_path = dest_url.into_string();
@@ -279,9 +323,22 @@ mod tests {
     }
 
     #[test]
-    fn test_process_markdown_centers_images() {
+    fn images_are_figures_and_diagrams_are_marked() {
         let html = process_markdown("![alt](photo.png)").unwrap();
-        assert!(html.contains("justify-content: center"), "got: {html}");
-        assert!(html.contains("photo.png"), "got: {html}");
+        assert!(
+            html.contains(r#"src="photo.png" class="picture""#),
+            "{html}"
+        );
+        let html = process_markdown("![alt](plan.svg)").unwrap();
+        assert!(html.contains(r#"src="plan.svg" class="diagram""#), "{html}");
+    }
+
+    #[test]
+    fn headings_get_unique_anchors() {
+        let html =
+            process_markdown("## Why `cargo` *fails*\n\n## Notes\n\n### Notes\n\n## ???").unwrap();
+        for id in ["why-cargo-fails", "notes", "notes-2", "section"] {
+            assert!(html.contains(&format!(r#"id="{id}""#)), "{id}: {html}");
+        }
     }
 }

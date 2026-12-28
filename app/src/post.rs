@@ -1,236 +1,53 @@
-//! Post detail page.
-//!
-//! Layout:
-//!   1. Pre-title meta row (mono uppercase): time · read time · views
-//!   2. Italic display date above title
-//!   3. H1: Fraunces 56px / 40px mobile
-//!   4. Tag-byline and tiny author chip (between hairline rules)
-//!   5. In-flow TOC for posts with ≥ 4 h2 headings
-//!   6. Article body with editorial prose styling (ochre accent links etc.)
-//!   7. Post foot: prev/next, more-from-tag, and raw-md/copy/share
+//! A single post.
 
 use leptos::{
-    html::{a, article, div, img, p, script, section, span, time},
+    html::{a, article, div, h1, img, p, script, section},
     prelude::*,
 };
 use leptos_meta::{Link, LinkProps, Title, TitleProps};
-use leptos_router::{
-    components::{A, AProps},
-    hooks::use_params_map,
-};
+use leptos_router::hooks::use_params_map;
 
 use crate::{
     api::{increment_views, select_post},
     components::{
-        date_stamp, loader,
+        date, figure, load_failed, not_found, page_head,
         toc::{self, TocHeading},
     },
     types::Post,
 };
 
-/// Renders the post detail page.
-#[expect(clippy::too_many_lines)]
+/// Renders the /post/:slug route.
 pub fn component() -> impl IntoView {
     let params = use_params_map();
-    let slug = move || params.with(|p| p.get("slug").unwrap_or_default());
-
-    let post = Resource::new_blocking(
-        || (),
-        move |()| async move { select_post(slug()).await.unwrap_or_default() },
-    );
+    let slug = Memo::new(move |_| params.with(|params| params.get("slug").unwrap_or_default()));
+    let post = Resource::new_blocking(move || slug.get(), select_post);
 
     let _increment_view = Action::new(move |id: &String| {
         let id = id.clone();
         async move {
-            let _ = increment_views(id.to_string()).await;
+            let _ = increment_views(id).await;
         }
     });
-
     Effect::new(move |_| {
         #[cfg(not(debug_assertions))]
-        if post.get().is_some() {
-            _increment_view.dispatch(format!("{:?}", post.get().as_ref().unwrap().id));
+        if let Some(Ok(post)) = post.get() {
+            _increment_view.dispatch(format!("{:?}", post.id));
         }
     });
-
-    let render_post = move |post_data: Post| {
-        let headings = extract_h2_headings(&post_data.body);
-        let (kicker, day_line, year_line) = format_post_date(&post_data.created_at);
-        let primary_tag = post_data.tags.first().cloned().unwrap_or_default();
-        let slug_for_links = post_data.slug.clone().unwrap_or_default();
-        let tag_byline = post_data
-            .tags
-            .iter()
-            .map(|t| t.to_uppercase())
-            .collect::<Vec<_>>()
-            .join(" · ");
-
-        article().class("flex flex-col mx-auto max-w-prose pt-8 sm:pt-12").child((
-            // Optional header image
-            Show(
-                ShowProps::builder()
-                    .when({
-                        let header_image = post_data.header_image.clone();
-                        move || header_image.is_some()
-                    })
-                    .fallback(|| ())
-                    .children(ToChildren::to_children({
-                        let header_image = post_data.header_image.clone();
-                        let title = post_data.title.clone();
-                        move || {
-                            img()
-                                .alt(title.clone())
-                                .class("w-full h-auto rounded-sm border border-rule-soft mb-8")
-                                .src(header_image.clone().unwrap_or_default())
-                        }
-                    }))
-                    .build(),
-            ),
-            // Pre-title meta row
-            p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3 mb-2")
-                .child(format!(
-                    "{} · {} MIN READ · {} VIEWS",
-                    kicker, post_data.read_time, post_data.total_views
-                )),
-            // Italic display date above title
-            time()
-                .attr("datetime", post_data.created_at.0.clone())
-                .class("font-display italic text-2xl text-ink-3 leading-none mb-4")
-                .child(format!("{} {}", day_line, year_line)),
-            // H1
-            Title(TitleProps::builder().text(post_data.title.clone()).build()),
-            leptos::html::h1()
-                .class("font-display text-4xl sm:text-5xl md:text-6xl font-semibold leading-[1.05] tracking-[-0.02em] text-ink mb-6")
-                .child(post_data.title.clone()),
-            // Tag-byline + author chip
-            div()
-                .class("flex flex-wrap justify-between items-center py-3 border-t border-b border-rule-soft mb-8 gap-3")
-                .child((
-                    span()
-                        .class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-                        .child(if tag_byline.is_empty() {
-                            "UNTAGGED".to_string()
-                        } else {
-                            tag_byline
-                        }),
-                    div().class("flex items-center gap-2").child((
-                        span()
-                            .class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-                            .child("by"),
-                        span()
-                            .class("text-sm text-ink-2 font-medium")
-                            .child(post_data.author.name.clone()),
-                    )),
-                )),
-            // In-flow TOC (renders only when ≥ TOC_MIN_HEADINGS = 4 h2 headings)
-            toc::component(headings),
-            // Article body with editorial prose styling
-            div().class(
-                "prose prose-lg max-w-none \
-                 prose-headings:font-display prose-headings:text-ink \
-                 prose-h2:italic prose-h2:font-medium prose-h2:text-3xl prose-h2:mt-12 prose-h2:mb-4 \
-                 prose-h3:font-mono prose-h3:text-xs prose-h3:uppercase prose-h3:tracking-[0.08em] prose-h3:text-accent prose-h3:font-normal \
-                 prose-p:text-ink prose-p:leading-[1.7] \
-                 prose-a:text-ink prose-a:no-underline prose-a:border-b prose-a:border-accent hover:prose-a:text-accent \
-                 prose-strong:text-ink prose-strong:font-semibold \
-                 prose-em:text-ink-2 \
-                 prose-blockquote:border-l-[3px] prose-blockquote:border-accent prose-blockquote:italic prose-blockquote:text-ink-2 prose-blockquote:not-italic prose-blockquote:font-normal \
-                 prose-code:text-ink prose-code:bg-paper-2 prose-code:font-mono prose-code:rounded-sm prose-code:px-1 prose-code:py-0.5 prose-code:text-[0.92em] prose-code:before:content-none prose-code:after:content-none \
-                 prose-pre:bg-paper-2 prose-pre:border prose-pre:border-rule-soft prose-pre:rounded-sm prose-pre:font-mono prose-pre:text-sm prose-pre:leading-[1.5] \
-                 prose-img:rounded-sm prose-img:border prose-img:border-rule-soft \
-                 prose-li:text-ink prose-ul:text-ink prose-ol:text-ink \
-                 prose-table:text-ink prose-th:text-ink prose-thead:border-rule prose-th:border-rule-soft prose-td:border-rule-soft prose-tr:border-rule-soft",
-            )
-                .inner_html(post_data.body.clone()),
-            // Post foot
-            section()
-                .class("mt-16 pt-8 border-t-2 border-rule flex flex-col gap-4")
-                .child((
-                    // Tags row
-                    div().class("flex flex-wrap gap-2 items-center").child((
-                        span().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4").child("tags:"),
-                        post_data.tags
-                            .iter()
-                            .enumerate()
-                            .map(|(i, tag)| {
-                                let tag = tag.clone();
-                                let sep = if i > 0 {
-                                    Some(span().class("text-ink-4").child("·"))
-                                } else {
-                                    None
-                                };
-                                let tag_for_href = tag.clone();
-                                (
-                                    sep,
-                                    A(AProps::builder()
-                                        .href(format!("/archive?tag={}", tag_for_href))
-                                        .children(ToChildren::to_children(move || {
-                                            span()
-                                                .class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3 hover:text-accent transition-colors")
-                                                .child(tag.clone())
-                                        }))
-                                        .build()),
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )),
-                    // Prev/Next placeholder: links to /archive (deferred to post-graph API)
-                    div().class("flex justify-between items-center font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3").child((
-                        A(AProps::builder()
-                            .href("/archive".to_string())
-                            .children(ToChildren::to_children(move || {
-                                span().class("hover:text-accent transition-colors").child("← all writing")
-                            }))
-                            .build()),
-                        A(AProps::builder()
-                            .href(format!("/archive?tag={}", primary_tag))
-                            .children(ToChildren::to_children(move || {
-                                span().class("hover:text-accent transition-colors").child("more from this tag →")
-                            }))
-                            .build()),
-                    )),
-                    // Tools: raw markdown link (copy/share deferred, would add web-sys feature flags)
-                    div().class("flex flex-wrap gap-4 items-center font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3").child((
-                        a()
-                            .href(format!("/post/{}/raw.md", slug_for_links))
-                            .class("hover:text-accent transition-colors")
-                            .child("raw markdown"),
-                    )),
-                )),
-            // Per-post <link rel="alternate" type="text/markdown"> injected
-            // into <head> via leptos_meta. Pairs with the server route
-            // /post/{slug}/raw.md to expose raw markdown source.
-            // Path shape forced by Axum 0.8: literal extensions cannot share
-            // a segment with a path param (see server/src/main.rs).
-            Link(
-                LinkProps::builder()
-                    .rel("alternate")
-                    .type_("text/markdown")
-                    .href(format!("/post/{}/raw.md", slug_for_links))
-                    .build(),
-            ),
-            // Canonical URL helps search engines disambiguate.
-            Link(
-                LinkProps::builder()
-                    .rel("canonical")
-                    .href(format!("https://alexthola.com/post/{}", slug_for_links))
-                    .build(),
-            ),
-            // Schema.org Article JSON-LD for rich-result snippets.
-            script()
-                .attr("type", "application/ld+json")
-                .inner_html(build_article_jsonld(&post_data, &slug_for_links)),
-        ))
-    };
 
     Suspense(
         SuspenseProps::builder()
-            .fallback(loader::component)
+            .fallback(page_head::loading)
             .children(TypedChildren::to_children(move || {
                 move || {
-                    post.with(|loaded| {
-                        let p = loaded.clone().unwrap_or_default();
-                        render_post(p)
+                    post.get().map(|post| match post {
+                        Ok(post) => page(post).into_any(),
+                        Err(ServerFnError::Request(_)) => not_found::component().into_any(),
+                        Err(_) => (
+                            page_head::component("Something went wrong", ""),
+                            div().class("wrap page").child(load_failed("This post")),
+                        )
+                            .into_any(),
                     })
                 }
             }))
@@ -238,10 +55,87 @@ pub fn component() -> impl IntoView {
     )
 }
 
-/// Best-effort string-parse extractor for `<h2 id="anchor">Text</h2>` elements.
-/// Pulldown-cmark and GitHub-style anchor injection produces this shape.
-/// Fall-through: if no h2s have an `id` attribute, returns empty (TOC then
-/// renders nothing per Toc component's TOC_MIN_HEADINGS gate).
+fn page(post: Post) -> impl IntoView {
+    let slug = post.slug.clone().unwrap_or_default();
+    let headings = extract_h2_headings(&post.body);
+    let jsonld = build_article_jsonld(&post, &slug);
+    let read_time = match post.read_time {
+        0 => String::new(),
+        1 => ", 1 minute to read".to_string(),
+        minutes => format!(", {minutes} minutes to read"),
+    };
+    let topics = post
+        .tags
+        .iter()
+        .map(|tag| {
+            a().href(format!("/archive?tag={tag}"))
+                .class("link")
+                .child(tag.clone())
+        })
+        .collect::<Vec<_>>();
+
+    article().child((
+        Title(TitleProps::builder().text(post.title.clone()).build()),
+        // Lets agents and feed readers find the source.
+        Link(
+            LinkProps::builder()
+                .rel("alternate")
+                .type_("text/markdown")
+                .href(format!("/post/{slug}/raw.md"))
+                .build(),
+        ),
+        Link(
+            LinkProps::builder()
+                .rel("canonical")
+                .href(format!("https://alexthola.com/post/{slug}"))
+                .build(),
+        ),
+        script()
+            .attr("type", "application/ld+json")
+            .inner_html(jsonld),
+        section()
+            .class("board page-head")
+            .child(div().class("wrap").child((
+                div().class("text").child((
+                    h1().child(post.title.clone()),
+                    p().class("ui soft meta").child((
+                        format!("{}, ", post.author.name),
+                        date::component(&post.created_at, true),
+                        read_time,
+                    )),
+                    div().class("topics ui mt-2").child(topics),
+                )),
+                figure::component(figure::for_slug(&slug)),
+            ))),
+        div().class("wrap page post-columns").child((
+            div().child((
+                post.header_image
+                    .map(|image| img().alt("").class("w-full h-auto mb-10").src(image)),
+                div().class("prose").inner_html(post.body),
+                div().class("post-foot ui").child((
+                    p().child((
+                        "Questions or corrections? ",
+                        a().href("/contact")
+                            .class("link")
+                            .child("Send me a message"),
+                        ".",
+                    )),
+                    p().child((
+                        "This post is also available as ",
+                        a().href(format!("/post/{slug}/raw.md"))
+                            .rel("external")
+                            .class("link")
+                            .child("plain Markdown"),
+                        ".",
+                    )),
+                )),
+            )),
+            toc::component(headings),
+        )),
+    ))
+}
+
+/// Finds the `<h2 id="anchor">Text</h2>` elements that the `markdown` crate writes.
 fn extract_h2_headings(html: &str) -> Vec<TocHeading> {
     let mut headings = Vec::new();
     let bytes = html.as_bytes();
@@ -295,16 +189,6 @@ fn strip_html_tags(s: &str) -> String {
         }
     }
     out.trim().to_string()
-}
-
-/// Returns (kicker, day_line, year_line) for the pre-title meta row.
-/// Falls back to ("PUBLISHED", &raw, "") for unparsable dates.
-fn format_post_date(created_at: &str) -> (String, String, String) {
-    let kicker = "PUBLISHED".to_string();
-    match date_stamp::parse_iso_date(created_at) {
-        Some((year, month, day)) => (kicker, format!("{month} {day},"), year.to_string()),
-        None => (kicker, created_at.to_string(), String::new()),
-    }
 }
 
 /// Builds Schema.org Article JSON-LD for a post page.
@@ -374,28 +258,6 @@ mod tests {
         let h = extract_h2_headings(html);
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].anchor, "ok");
-    }
-
-    #[test]
-    fn test_format_post_date_iso() {
-        let (k, d, y) = format_post_date("2026-04-29");
-        assert_eq!(k, "PUBLISHED");
-        assert_eq!(d, "April 29,");
-        assert_eq!(y, "2026");
-    }
-
-    #[test]
-    fn test_format_post_date_with_time() {
-        let (_, d, y) = format_post_date("2026-12-01T10:00:00Z");
-        assert_eq!(d, "December 1,");
-        assert_eq!(y, "2026");
-    }
-
-    #[test]
-    fn test_format_post_date_unparsable() {
-        let (_, d, y) = format_post_date("yesterday");
-        assert_eq!(d, "yesterday");
-        assert_eq!(y, "");
     }
 
     #[test]

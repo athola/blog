@@ -199,6 +199,23 @@ impl Activity {
             None
         }
     }
+
+    /// Whether the database wrote this note because a post was published.
+    #[must_use]
+    pub fn announces_post(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.starts_with("https://alexthola.com/post/"))
+    }
+
+    /// The text, without the address that announcements repeat at the end.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        self.source
+            .as_ref()
+            .and_then(|source| self.content.strip_suffix(&format!(" ({source})")))
+            .unwrap_or(&self.content)
+    }
 }
 
 #[cfg(test)]
@@ -239,6 +256,23 @@ mod tests {
         assert_eq!(with_id("x-1").origin(), Some("X"));
         assert_eq!(with_id("post-github-1").origin(), None);
         assert_eq!(Activity::default().origin(), None);
+    }
+
+    #[test]
+    fn post_announcements_are_recognized_and_lose_their_address() {
+        let note = |content: &str, source: &str| Activity {
+            content: content.to_string(),
+            source: Some(source.to_string()),
+            ..Default::default()
+        };
+        let url = "https://alexthola.com/post/hi";
+        let announcement = note(&format!("Published: Hi ({url})"), url);
+        assert!(announcement.announces_post());
+        assert_eq!(announcement.text(), "Published: Hi");
+
+        let other = note("Worth reading (again)", "https://example.com");
+        assert!(!other.announces_post());
+        assert_eq!(other.text(), "Worth reading (again)");
     }
 
     #[test]

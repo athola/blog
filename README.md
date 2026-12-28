@@ -46,14 +46,14 @@ Visit `http://127.0.0.1:3007` to see the blog running locally. Run
 - **Real-time data** backed by SurrealDB 3.x with automatic connection
   retry and migrations under `migrations/`.
 - **Markdown with math**: KaTeX rendering for technical posts.
-- **Editorial design system**: TailwindCSS v4 `@theme` block defines
-  every color, typeface, and spacing token in one place. Direction D
-  (Dual-Mode Editorial Engineer). See [`docs/design-decisions.md`](docs/design-decisions.md).
-- **Light and dark themes** with no FOUC: a pre-paint script in `<head>`
-  reads `localStorage` then `prefers-color-scheme` before the
-  stylesheet loads.
-- **Three-family type stack**: Fraunces (display serif), Inter
-  (variable sans, custom 470 weight), JetBrains Mono (code and meta).
+- **A look of its own**: a chalkboard band with root system figures,
+  computed in Rust and drawn as SVG. See
+  [`docs/design-decisions.md`](docs/design-decisions.md).
+- **Light and dark themes** with a switch in the header. A script in
+  `<head>` reads `localStorage`, then `prefers-color-scheme`, before the
+  first paint.
+- **Self-hosted fonts**: Familjen Grotesk, STIX Two Text, and Spline
+  Sans Mono, about 120 KB in all.
 - **WebAssembly frontend** compiled by `cargo-leptos`; the client bundle
   ships as gzipped WASM.
 - **Automated security scanning**: Gitleaks, Semgrep, and TruffleHog
@@ -100,7 +100,7 @@ graph LR
 | `/post/:slug/raw.md` | Raw markdown alternate per post |
 | `/archive` | Year-grouped chronological archive (supports `?tag=`) |
 | `/notes` | Microblog stream (replaces legacy `/activity`) |
-| `/references` | Project portfolio with mono ▰▱ tech-stack bars |
+| `/references` | Projects, their languages, and their latest activity |
 | `/about` | Bio, links, colophon link, JSON-LD Person |
 | `/colophon` | Stack, fonts, source, license |
 | `/contact` | Contact form |
@@ -238,9 +238,8 @@ are flagged by CI integration tests before deploy.
 
 Planned features and rationale live in [PLAN.md](PLAN.md). Highlights:
 
-- **Q1 2026**: dark/light theme toggle, server-side syntax
-  highlighting (likely `syntect`), full-text post search via SurrealDB,
-  and related-article suggestions.
+- **Q1 2026**: full-text post search via SurrealDB and related-article
+  suggestions.
 - **Q2 2026**: self-hosted comments, lightweight social sharing, and
   a privacy-first newsletter signup.
 - **Backlog**: admin interface, PWA offline reading, and experimental

@@ -1,161 +1,150 @@
-//! Notes (microblog) page: replaces the prior /activity route.
-//!
-//! Layout:
-//!   1. Page title in italic display ("notes")
-//!   2. Subtitle in mono uppercase
-//!   3. Note list. Notes show date, content, tags and an optional source
-//!      link; activity synced from GitHub or X is one link to the original
-//!   4. Load-more pagination (preserved from original /activity)
-//!
-//! Design migration: the previous bg-gray-800/text-blue-400 palette is
-//! replaced with token-driven paper-2/accent. Tag chips (gray-700) become
-//! inline middot-separated mono kickers.
+//! Notes: short posts, plus activity synced from GitHub and X.
 
 use leptos::{
     ev,
-    html::{a, button, div, h1, p, section, span},
+    html::{a, article, button, div, p},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
 
 use crate::api::{ACTIVITIES_PER_PAGE, select_activities};
+use crate::components::{date, load_failed, page_head};
 use crate::types::Activity;
 
 /// Renders the /notes route.
 pub fn component() -> impl IntoView {
-    let all_notes = RwSignal::new(Vec::<Activity>::new());
-    let current_page = RwSignal::new(0usize);
-    let is_loading = RwSignal::new(false);
-    let has_more = RwSignal::new(true);
-
-    let page_resource = Resource::new(
-        move || current_page.get(),
-        |page| async move { select_activities(page).await },
-    );
-
-    Effect::new(move |_| match page_resource.get() {
-        Some(Ok(new_notes)) => {
-            if new_notes.len() < ACTIVITIES_PER_PAGE {
-                has_more.set(false);
+    // The first page comes with the document; older ones on request.
+    let first = Resource::new_blocking(|| (), |()| select_activities(0));
+    let older = RwSignal::new(Vec::<Activity>::new());
+    let pages_loaded = RwSignal::new(1_usize);
+    let last_page_full = RwSignal::new(true);
+    let failed = RwSignal::new(false);
+    let load_older = Action::new(move |page: &usize| {
+        let page = *page;
+        async move {
+            match select_activities(page).await {
+                Ok(notes) => {
+                    failed.set(false);
+                    last_page_full.set(notes.len() == ACTIVITIES_PER_PAGE);
+                    pages_loaded.set(page + 1);
+                    older.update(|list| list.extend(notes));
+                }
+                Err(_) => failed.set(true),
             }
-            if !new_notes.is_empty() {
-                all_notes.update(|list| list.extend(new_notes));
-            }
-            is_loading.set(false);
         }
-        Some(Err(e)) => {
-            leptos::logging::error!("Failed to fetch notes: {:?}", e);
-            is_loading.set(false);
-            has_more.set(false);
-        }
-        None => {}
     });
+    let loading = load_older.pending();
 
-    let load_more = move || {
-        if !is_loading.get() && has_more.get() {
-            is_loading.set(true);
-            current_page.update(|p| *p += 1);
-        }
+    let list = move || {
+        first.get().map(|first| match first {
+            Err(_) => load_failed("The notes"),
+            Ok(notes) if notes.is_empty() => p().child("No notes yet.").into_any(),
+            Ok(notes) => {
+                let first_page_full = notes.len() == ACTIVITIES_PER_PAGE;
+                (
+                    div()
+                        .class("stack")
+                        .child(notes.into_iter().map(row).collect::<Vec<_>>()),
+                    div()
+                        .class("stack mt-11 empty:hidden")
+                        .child(move || older.get().into_iter().map(row).collect::<Vec<_>>()),
+                    move || {
+                        failed.get().then(|| {
+                            p().class("notice more")
+                                .attr("role", "alert")
+                                .child("Older notes didn't load. Try again.")
+                        })
+                    },
+                    move || {
+                        (first_page_full && last_page_full.get()).then(|| {
+                            button()
+                                .class("button more")
+                                .attr("type", "button")
+                                .prop("disabled", move || loading.get())
+                                .on(ev::click, move |_| {
+                                    load_older.dispatch(pages_loaded.get_untracked());
+                                })
+                                .child(move || {
+                                    if loading.get() {
+                                        "Loading older notes"
+                                    } else {
+                                        "Load older notes"
+                                    }
+                                })
+                        })
+                    },
+                )
+                    .into_any()
+            }
+        })
     };
 
-    div().class("flex flex-col gap-12").child((
-        Title(
-            TitleProps::builder()
-                .text("Notes | Alex Thola")
+    (
+        Title(TitleProps::builder().text("Notes | Alex Thola").build()),
+        page_head::component(
+            "Notes",
+            "Short posts and links, along with what I've been doing on GitHub and X.",
+        ),
+        div().class("wrap page").child(Suspense(
+            SuspenseProps::builder()
+                .fallback(|| p().class("soft").attr("role", "status").child("Loading"))
+                .children(TypedChildren::to_children(move || list))
                 .build(),
-        ),
-        // Page header
-        section().class("flex flex-col gap-3").child((
-            h1().class("font-display italic text-4xl sm:text-5xl font-medium text-ink leading-tight tracking-tight")
-                .child("notes"),
-            p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-                .child("short-form notes, links, and activity from elsewhere"),
         )),
-        // Note list
-        section().attr("aria-label", "notes").class("flex flex-col").child(
-            move || {
-                let notes = all_notes.get();
-                if notes.is_empty() && !has_more.get() {
-                    return div()
-                        .class("font-mono text-xs uppercase tracking-[0.08em] text-ink-3 py-8 text-center")
-                        .child("No notes yet.")
-                        .into_any();
-                }
-                div().class("flex flex-col").child(
-                    notes
-                        .into_iter()
-                        .map(render_note_row)
-                        .collect::<Vec<_>>(),
-                ).into_any()
-            },
-        ),
-        // Pagination footer
-        div().class("pt-4 flex justify-center font-mono text-[11px] uppercase tracking-[0.08em]").child(
-            move || {
-                if is_loading.get() {
-                    span().class("text-ink-3").child("loading…").into_any()
-                } else if has_more.get() {
-                    button()
-                        .on(ev::click, move |_| load_more())
-                        .class("text-ink-3 hover:text-accent border-b border-transparent hover:border-accent transition-colors cursor-pointer")
-                        .child("load more →")
-                        .into_any()
-                } else if all_notes.get().is_empty() {
-                    ().into_any()
-                } else {
-                    span().class("text-ink-4").child("you've reached the end.").into_any()
-                }
-            },
-        ),
+    )
+}
+
+/// A note with its date alongside.
+fn row(note: Activity) -> impl IntoView {
+    let created = date::component(&note.created_at, true);
+    let origin = note.origin();
+    let tags = note.tags.join(", ");
+    let source_label = if note.announces_post() {
+        "Read the post"
+    } else {
+        "Source"
+    };
+    let source = note.source.clone().filter(|_| origin.is_none());
+    article().class("entry").child((
+        div().class("aside").child((
+            created,
+            origin.map(|origin| p().class("ui soft").child(origin)),
+        )),
+        div().child((
+            text(&note),
+            (!tags.is_empty()).then(|| p().class("ui soft mt-1").child(tags)),
+            source.map(|href| {
+                p().class("ui mt-1")
+                    .child(outbound(href, source_label.to_string()))
+            }),
+        )),
     ))
 }
 
-/// Notes show their text and an optional source link. Activity synced from
-/// another site is one link to the original.
-fn render_note_row(note: Activity) -> impl IntoView {
-    let origin = note.origin();
-    let date = note.created_at.date().to_string();
-    let kicker = origin.map_or_else(|| date.clone(), |origin| format!("{origin} · {date}"));
-    let tag_line = note
-        .tags
-        .iter()
-        .map(|t| format!("#{t}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let outbound = |href: String| {
-        a().href(href)
-            .attr("target", "_blank")
-            .attr("rel", "noopener noreferrer")
-    };
-
-    let (body, source) = match (origin, note.source) {
-        (Some(_), Some(href)) => (
-            outbound(href)
-                .class("text-ink-2 text-base leading-relaxed hover:text-accent transition-colors")
-                .child(note.content)
-                .into_any(),
-            None,
-        ),
-        (_, source) => (
-            p().class("text-ink text-base leading-relaxed")
-                .child(note.content)
-                .into_any(),
-            source,
-        ),
-    };
-
-    div().class("py-6 border-b border-rule-soft last:border-b-0 flex flex-col gap-2").child((
-        p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-            .child(kicker),
-        body,
-        (!tag_line.is_empty()).then(|| {
-            p().class("font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3")
-                .child(tag_line)
-        }),
-        source.map(|href| {
-            outbound(href)
-                .class("font-mono text-[11px] uppercase tracking-[0.08em] text-accent hover:opacity-80 transition-opacity self-start")
-                .child("source")
-        }),
+/// A note in a narrow column, date first.
+pub fn brief(note: Activity) -> impl IntoView {
+    let origin = note.origin().map(|origin| format!(" on {origin}"));
+    article().child((
+        text(&note),
+        p().class("ui soft")
+            .child((date::component(&note.created_at, true), origin)),
     ))
+}
+
+/// The note itself. Synced activity links to the original.
+fn text(note: &Activity) -> AnyView {
+    match (note.origin(), &note.source) {
+        (Some(_), Some(href)) => p()
+            .child(outbound(href.clone(), note.text().to_string()))
+            .into_any(),
+        _ => p().child(note.text().to_string()).into_any(),
+    }
+}
+
+/// A link to another site.
+pub fn outbound(href: String, label: String) -> impl IntoView {
+    a().href(href)
+        .attr("rel", "noopener noreferrer")
+        .class("link")
+        .child(label)
 }

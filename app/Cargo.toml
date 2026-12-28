@@ -52,7 +52,6 @@ serde.workspace = true
 serde_json.workspace = true
 shared_utils = { workspace = true, optional = true }
 surrealdb.workspace = true
-thiserror = "2"
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
