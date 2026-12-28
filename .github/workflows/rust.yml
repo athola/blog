@@ -240,22 +240,22 @@ jobs:
         fi
         echo "$HOME/.surrealdb" >> $GITHUB_PATH
 
-    - name: Build workspace
+    # No separate build step: each cargo command here selects different features,
+    # so another one compiles SurrealDB again, which takes 10 to 15 minutes.
+    - name: Build and test
       timeout-minutes: 45
       run: |
-        echo " Building workspace (profile: ${{ matrix.profile }})..."
+        echo " Testing (profile: ${{ matrix.profile }})..."
         if [ "${{ matrix.profile }}" = "dev" ]; then
-          cargo build --workspace
           echo "SurrealDB version: $(surreal --version 2>/dev/null || echo "unknown")"
           # Separate from the workspace: frontend's hydrate feature breaks the server binary
           cargo test --workspace --exclude server --no-fail-fast -- --test-threads=4
           cargo test -p server --no-fail-fast -- --test-threads=4
         else
-          cargo build --workspace --profile server
           cargo test --profile server --no-fail-fast -p app -p server -p markdown --lib --bins
           cargo test --profile server --no-fail-fast --test migration_core_tests
         fi
-        echo " Build and tests completed"
+        echo " Tests completed"
 
   coverage:
     runs-on: ubuntu-latest
