@@ -3181,7 +3181,6 @@ dependencies = [
  "katex",
  "leptos",
  "pulldown-cmark",
- "regex",
  "syntect",
 ]
 

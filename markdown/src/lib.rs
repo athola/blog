@@ -4,13 +4,18 @@
 use leptos::prelude::ServerFnError;
 use pulldown_cmark::html::push_html;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
-use regex::Regex;
-use std::borrow::Cow;
 use std::sync::LazyLock;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::ThemeSet;
 use syntect::html::{IncludeBackground, styled_line_to_highlighted_html};
 use syntect::parsing::SyntaxSet;
+use syntect::util::LinesWithEndings;
+
+/// Element ids the page around a post already uses.
+const RESERVED_IDS: [&str; 2] = ["main-content", "toc"];
+
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 /// KaTeX options for display-mode (block) math, built once on first use.
 static DISPLAY_MATH_OPTS: LazyLock<katex::Opts> = LazyLock::new(|| {
@@ -53,51 +58,26 @@ fn escape_html(input: &str) -> String {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
             _ => out.push(c),
         }
     }
     out
 }
 
-/// `<img>` wrapper shared by the markdown image pre-pass and the pulldown-cmark
-/// `Tag::Image` branch. The stylesheet inverts `diagram` images in dark mode.
-fn center_image_html(img_path: &str, img_format: &str) -> String {
-    let class = if img_format == "svg" {
+/// An `<img>`. The stylesheet puts `diagram` images on white in both themes.
+fn image_html(src: &str, alt: &str) -> String {
+    let path = src.split(['?', '#']).next().unwrap_or_default();
+    let class = if path.to_lowercase().ends_with(".svg") {
         "diagram"
     } else {
         "picture"
     };
-    format!(r#"<figure><img src="{img_path}" class="{class}" alt=""></figure>"#)
-}
-
-/// Rewrites Markdown image syntax into HTML, borrowing the input
-/// unchanged when it contains no images (the common case).
-fn preprocess_images(markdown: &str) -> Cow<'_, str> {
-    static RE_IMG: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"!\[.*?\]\((.*?\.(svg|png|jpe?g|gif|bmp|webp))\)")
-            .expect("static image regex is valid")
-    });
-
-    let caps: Vec<_> = RE_IMG.captures_iter(markdown).collect();
-    if caps.is_empty() {
-        return Cow::Borrowed(markdown);
-    }
-
-    let mut result = String::with_capacity(markdown.len() + 256);
-    let mut last_end = 0;
-
-    for cap in caps {
-        if let Some(full_match) = cap.get(0) {
-            result.push_str(&markdown[last_end..full_match.start()]);
-            let img_path = &cap[1];
-            let img_format = &cap[2];
-
-            result.push_str(&center_image_html(img_path, img_format));
-            last_end = full_match.end();
-        }
-    }
-    result.push_str(&markdown[last_end..]);
-    Cow::Owned(result)
+    format!(
+        r#"<img src="{}" class="{class}" alt="{}">"#,
+        escape_html(src),
+        escape_html(alt)
+    )
 }
 
 /// Turns heading text into an element id that is not in `taken`.
@@ -122,27 +102,23 @@ fn unique_anchor(title: &str, taken: &[String]) -> String {
 }
 
 /// Syntax-highlights a single fenced code block into inline-styled HTML.
-fn highlight_code_block(
-    content: &str,
-    language: &str,
-    ps: &SyntaxSet,
-    theme: &syntect::highlighting::Theme,
-) -> Result<String, ServerFnError> {
+fn highlight_code_block(content: &str, language: &str) -> Result<String, ServerFnError> {
+    let ps = &*SYNTAXES;
     let syntax = ps
         .find_syntax_by_token(language)
         .unwrap_or_else(|| ps.find_syntax_plain_text());
-    let mut h = HighlightLines::new(syntax, theme);
+    let mut h = HighlightLines::new(syntax, &THEMES.themes["base16-eighties.dark"]);
 
     // Pre-allocate capacity to avoid reallocations
     let mut highlighted_html = String::with_capacity(content.len() * 3);
     highlighted_html.push_str("<pre><code>");
 
-    for line in content.lines() {
+    // Some grammars only end a comment at the line break, so it must be kept.
+    for line in LinesWithEndings::from(content) {
         let ranges = h.highlight_line(line, ps)?;
         let escaped = styled_line_to_highlighted_html(&ranges, IncludeBackground::No)?;
         // The theme's comment gray is too faint to read on the code background.
-        highlighted_html.push_str(&escaped.replace("#747369", "#a9c2b4"));
-        highlighted_html.push('\n');
+        highlighted_html.push_str(&escaped.replace("#747369", "#a9b1d3"));
     }
     highlighted_html.push_str("</code></pre>");
 
@@ -150,14 +126,6 @@ fn highlight_code_block(
 }
 
 pub fn process_markdown(markdown: &str) -> Result<String, ServerFnError> {
-    // Initialize syntax highlighting components from `syntect`.
-    let ps = SyntaxSet::load_defaults_newlines();
-    let ts = ThemeSet::load_defaults();
-    let theme = &ts.themes["base16-eighties.dark"];
-
-    // Process images with Cow optimization to reduce allocations
-    let processed_markdown = preprocess_images(markdown);
-
     // Configure pulldown-cmark parser.
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -165,19 +133,64 @@ pub fn process_markdown(markdown: &str) -> Result<String, ServerFnError> {
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_MATH);
 
-    let parser = Parser::new_ext(&processed_markdown, options);
+    let parser = Parser::new_ext(markdown, options);
 
     let mut events = Vec::new();
     let mut code_block_language: Option<String> = None;
     let mut code_block_content = String::new();
     let mut in_code_block = false;
-    let mut skip_image = false;
+    // The address of the open image, and its description so far.
+    let mut image: Option<(String, String)> = None;
+    // Where the open paragraph started in `events`.
+    let mut paragraph = None;
     // Where the open heading started in `events`, and its text so far.
     let mut heading: Option<(usize, String)> = None;
-    let mut anchors = Vec::new();
+    let mut anchors = RESERVED_IDS.map(str::to_owned).to_vec();
 
     for event in TextMergeStream::new(parser) {
         match event {
+            Event::End(TagEnd::Image) => {
+                if let Some((src, alt)) = image.take() {
+                    events.push(Event::InlineHtml(image_html(&src, &alt).into()));
+                }
+            }
+            Event::Text(text) | Event::Code(text) if image.is_some() => {
+                if let Some((_, alt)) = &mut image {
+                    alt.push_str(&text);
+                }
+            }
+            _ if image.is_some() => {}
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                image = Some((dest_url.into_string(), String::new()));
+            }
+            Event::Start(Tag::Paragraph) => {
+                paragraph = Some(events.len());
+                events.push(event);
+            }
+            Event::End(TagEnd::Paragraph) => {
+                // An image alone in its paragraph becomes a figure.
+                let alone = paragraph.take().is_some_and(|start| {
+                    events.len() == start + 2
+                        && matches!(&events[start + 1], Event::InlineHtml(html) if html.starts_with("<img "))
+                });
+                if alone && let Some(Event::InlineHtml(img)) = events.pop() {
+                    events.pop();
+                    events.push(Event::Html(format!("<figure>{img}</figure>\n").into()));
+                } else {
+                    events.push(event);
+                }
+            }
+            Event::TaskListMarker(done) => {
+                let (checked, label) = if done {
+                    (" checked", "Done")
+                } else {
+                    ("", "Not done")
+                };
+                events.push(Event::InlineHtml(
+                    format!(r#"<input type="checkbox" disabled{checked} aria-label="{label}">"#)
+                        .into(),
+                ));
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 in_code_block = true;
                 code_block_content.clear();
@@ -193,8 +206,7 @@ pub fn process_markdown(markdown: &str) -> Result<String, ServerFnError> {
                 in_code_block = false;
                 let language = code_block_language.as_deref().unwrap_or("plaintext");
 
-                let highlighted_html =
-                    highlight_code_block(&code_block_content, language, &ps, theme)?;
+                let highlighted_html = highlight_code_block(&code_block_content, language)?;
                 events.push(Event::Html(CowStr::from(highlighted_html)));
                 code_block_language = None;
             }
@@ -227,21 +239,6 @@ pub fn process_markdown(markdown: &str) -> Result<String, ServerFnError> {
                     anchors.push(anchor);
                 }
                 events.push(Event::End(TagEnd::Heading(level)));
-            }
-            Event::Start(Tag::Image { dest_url, .. }) => {
-                let img_path = dest_url.into_string();
-                let img_format = img_path.split('.').next_back().unwrap_or("").to_lowercase();
-                events.push(Event::Html(CowStr::from(center_image_html(
-                    &img_path,
-                    &img_format,
-                ))));
-                skip_image = true;
-            }
-            Event::End(TagEnd::Image) => {
-                if !skip_image {
-                    events.push(Event::End(TagEnd::Image));
-                }
-                skip_image = false;
             }
             other => {
                 let processed = process_math_event(other);
@@ -323,21 +320,54 @@ mod tests {
     }
 
     #[test]
-    fn images_are_figures_and_diagrams_are_marked() {
-        let html = process_markdown("![alt](photo.png)").unwrap();
+    fn images_keep_their_description() {
+        for (markdown, expected) in [
+            (
+                "![A *red* cat](photo.png)",
+                r#"<figure><img src="photo.png" class="picture" alt="A red cat"></figure>"#,
+            ),
+            (
+                r#"![Say "hi"](plan.SVG?v=2 "Title")"#,
+                r#"<figure><img src="plan.SVG?v=2" class="diagram" alt="Say &quot;hi&quot;"></figure>"#,
+            ),
+            (
+                "Build: ![passing](badge.png) today",
+                r#"<p>Build: <img src="badge.png" class="picture" alt="passing"> today</p>"#,
+            ),
+        ] {
+            assert_eq!(process_markdown(markdown).unwrap().trim(), expected);
+        }
+        let code = process_markdown("`![x](a.png)`").unwrap();
+        assert!(!code.contains("<img"), "{code}");
+    }
+
+    #[test]
+    fn a_comment_ends_with_its_line() {
+        let html = process_markdown("```python\n# note\nx = 1\n```").unwrap();
+        let after = html.split("note").nth(1).unwrap();
+        assert!(after.contains("</span><span"), "{html}");
+        assert_eq!(html.lines().count(), 3, "{html}");
+    }
+
+    #[test]
+    fn task_list_checkboxes_are_named() {
+        let html = process_markdown("- [x] one\n- [ ] two").unwrap();
         assert!(
-            html.contains(r#"src="photo.png" class="picture""#),
+            html.contains(r#"disabled checked aria-label="Done">"#),
             "{html}"
         );
-        let html = process_markdown("![alt](plan.svg)").unwrap();
-        assert!(html.contains(r#"src="plan.svg" class="diagram""#), "{html}");
+        assert!(
+            html.contains(r#"disabled aria-label="Not done">"#),
+            "{html}"
+        );
     }
 
     #[test]
     fn headings_get_unique_anchors() {
         let html =
-            process_markdown("## Why `cargo` *fails*\n\n## Notes\n\n### Notes\n\n## ???").unwrap();
-        for id in ["why-cargo-fails", "notes", "notes-2", "section"] {
+            process_markdown("## Why `cargo` *fails*\n\n## Notes\n\n### Notes\n\n## ???\n\n## Toc")
+                .unwrap();
+        for id in ["why-cargo-fails", "notes", "notes-2", "section", "toc-2"] {
             assert!(html.contains(&format!(r#"id="{id}""#)), "{id}: {html}");
         }
     }
