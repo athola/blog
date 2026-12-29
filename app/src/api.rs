@@ -8,13 +8,6 @@
 //!
 //! All database operations are wrapped with a retry mechanism to enhance resilience.
 
-// Suppresses the `leptos::server_fn::error::NoCustomError` deprecation, used
-// pervasively here via `server_error(..)`, the
-// idiomatic error type for leptos 0.8 server functions. server_fn 0.9 removes
-// the `WrappedServerError` variant; drop this allow during the leptos 0.9
-// upgrade and migrate to the new custom-error API.
-#![allow(deprecated)]
-
 extern crate alloc;
 use alloc::collections::BTreeMap;
 use leptos::prelude::{ServerFnError, server};
@@ -23,8 +16,6 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "ssr")]
 use crate::db::query_with_retry;
-#[cfg(feature = "ssr")]
-use leptos::server_fn::error::NoCustomError;
 #[cfg(feature = "ssr")]
 use shared_utils::{
     RetryConfig, is_valid_email, is_valid_slug, is_valid_tag, retry_async, sanitize_html,
@@ -54,18 +45,13 @@ fn database() -> std::sync::Arc<surrealdb::Surreal<crate::db::Client>> {
 }
 
 #[cfg(feature = "ssr")]
-fn server_error(message: impl Into<String>) -> ServerFnError {
-    ServerFnError::<NoCustomError>::ServerError(message.into())
-}
-
-#[cfg(feature = "ssr")]
 fn database_error(error: impl std::fmt::Display) -> ServerFnError {
-    server_error(format!("Database error: {error}"))
+    ServerFnError::new(format!("Database error: {error}"))
 }
 
 #[cfg(feature = "ssr")]
 fn query_error(error: impl std::fmt::Display) -> ServerFnError {
-    server_error(format!("Query error: {error}"))
+    ServerFnError::new(format!("Query error: {error}"))
 }
 
 /// Fetches a list of published posts from the database.
@@ -101,7 +87,7 @@ pub async fn select_posts(
         // Validate all tags as secondary defense layer
         for tag in &tags {
             if !is_valid_tag(tag, MAX_TAG_LEN) {
-                return Err(server_error(format!(
+                return Err(ServerFnError::new(format!(
                     "Invalid tag format: '{}'",
                     tag.chars().take(50).collect::<String>()
                 )));
@@ -214,7 +200,7 @@ pub async fn increment_views(id: String) -> Result<(), ServerFnError> {
 
     // Validate id format as secondary defense layer
     if !is_valid_slug(&id, MAX_SLUG_LEN) {
-        return Err(server_error(format!(
+        return Err(ServerFnError::new(format!(
             "Invalid post id format: '{}'",
             id.chars().take(50).collect::<String>()
         )));
@@ -321,13 +307,14 @@ pub async fn contact(data: ContactRequest) -> Result<(), ServerFnError> {
     }
 
     // Validate and sanitize all user inputs to prevent XSS in email clients
-    let validated_email = validate_contact_email(&data.email).map_err(server_error)?;
+    let validated_email = validate_contact_email(&data.email).map_err(ServerFnError::new)?;
 
-    let sanitized_name = sanitize_required_field(&data.name, "Name", 100).map_err(server_error)?;
+    let sanitized_name =
+        sanitize_required_field(&data.name, "Name", 100).map_err(ServerFnError::new)?;
     let sanitized_subject =
-        sanitize_required_field(&data.subject, "Subject", 200).map_err(server_error)?;
+        sanitize_required_field(&data.subject, "Subject", 200).map_err(ServerFnError::new)?;
     let sanitized_message =
-        sanitize_required_field(&data.message, "Message", 5000).map_err(server_error)?;
+        sanitize_required_field(&data.message, "Message", 5000).map_err(ServerFnError::new)?;
 
     let mailer = AsyncSmtpTransport::<Tokio1Executor>::relay(&env::var("SMTP_HOST")?)?
         .credentials(Credentials::new(
@@ -516,7 +503,7 @@ pub async fn create_activity(
     // Verify the caller-supplied API key against the server-side secret.
     let expected_key = std::env::var("ACTIVITY_API_KEY").unwrap_or_default();
     if expected_key.is_empty() || api_key != expected_key {
-        return Err(server_error(
+        return Err(ServerFnError::new(
             "Forbidden: invalid or missing API key".to_string(),
         ));
     }

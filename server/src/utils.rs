@@ -5,13 +5,6 @@
 //! It encapsulates logic for interacting with the database, handling external
 //! data formats (RSS, sitemap), and managing server-side response construction.
 
-// Suppresses the `leptos::server_fn::error::NoCustomError` deprecation, used
-// pervasively here via `ServerFnError::<NoCustomError>::ServerError(..)`, the
-// idiomatic error type for leptos 0.8 server functions. server_fn 0.9 removes
-// the `WrappedServerError` variant; drop this allow during the leptos 0.9
-// upgrade and migrate to the new custom-error API.
-#![allow(deprecated)]
-
 use app::db::{Client, query_with_retry};
 use app::types::{AppState, Author, Post, Timestamp};
 use axum::extract::{Path, State};
@@ -20,7 +13,6 @@ use axum::response::Response;
 use chrono::DateTime;
 use core::fmt::Write as _;
 use leptos::prelude::ServerFnError;
-use leptos::server_fn::error::NoCustomError;
 use markdown::process_markdown;
 use rss::{ChannelBuilder, Item};
 use serde::{Deserialize, Serialize};
@@ -388,9 +380,9 @@ async fn published_posts(
     );
     query_with_retry("published_posts_query", || async { db.query(&query).await })
         .await
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(e.to_string()))?
+        .map_err(|e| ServerFnError::new(e.to_string()))?
         .take(0)
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))
+        .map_err(|e| ServerFnError::new(format!("Query error: {e}")))
 }
 
 /// Generates the RSS feed XML by fetching published posts from the database.
@@ -419,7 +411,7 @@ pub async fn generate_rss(db: &Surreal<Client>) -> Result<String, ServerFnError>
                 raw_created_at,
                 "Failed to parse post created_at timestamp: {e}"
             );
-            ServerFnError::<NoCustomError>::ServerError(format!(
+            ServerFnError::new(format!(
                 "Invalid created_at timestamp for post {post_id}: {e}"
             ))
         })?;
