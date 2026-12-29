@@ -12,6 +12,7 @@
 // upgrade and migrate to the new custom-error API.
 #![allow(deprecated)]
 
+use app::db::{Client, query_with_retry};
 use app::types::{AppState, Author, Post, Timestamp};
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode};
@@ -23,16 +24,23 @@ use leptos::server_fn::error::NoCustomError;
 use markdown::process_markdown;
 use rss::{ChannelBuilder, Item};
 use serde::{Deserialize, Serialize};
-use shared_utils::{RetryConfig, retry_async};
 use std::env;
 use std::mem;
 use std::time::Duration;
 use surrealdb::Surreal;
-use surrealdb::engine::remote::http::{Client, Http, Https};
+use surrealdb::engine::remote::ws::{Ws, Wss};
 use surrealdb::opt::auth::{Database, Namespace, Root};
 use surrealdb::types::SurrealValue;
 use tokio_retry::{Retry, strategy::ExponentialBackoff};
 use tracing::{error, warn};
+
+/// Whether a protocol name asks for encryption. Only the two plain ones do not,
+/// so a misspelled name never sends the password in the clear.
+fn is_encrypted(protocol: &str) -> bool {
+    !["http", "ws"]
+        .iter()
+        .any(|plain| protocol.eq_ignore_ascii_case(plain))
+}
 
 fn parse_surreal_address(raw: &str) -> Option<(String, String)> {
     let raw = raw.trim();
@@ -46,7 +54,8 @@ fn parse_surreal_address(raw: &str) -> Option<(String, String)> {
         return None;
     }
 
-    let scheme = if scheme.eq_ignore_ascii_case("https") {
+    // The connection is a WebSocket either way, so only encryption matters.
+    let scheme = if is_encrypted(scheme) {
         "https"
     } else {
         "http"
@@ -99,7 +108,8 @@ fn env_credentials(user_vars: &[&str], password_vars: &[&str]) -> Option<(String
 /// 3. Selecting the specified namespace and database.
 ///
 /// Connection parameters:
-/// - `SURREAL_PROTOCOL`: `http` or `https` (defaults to `http`).
+/// - `SURREAL_PROTOCOL`: `http` or `ws`, or `https` or `wss` for an encrypted
+///   connection (defaults to `http`).
 /// - `SURREAL_HOST`: Host and port (defaults to `127.0.0.1:8000`).
 ///
 /// Authentication priority:
@@ -185,10 +195,10 @@ pub async fn connect() -> Result<Surreal<Client>, surrealdb::Error> {
             protocol,
             host
         );
-        if protocol == "http" {
-            Surreal::new::<Http>(&host).await
+        if is_encrypted(&protocol) {
+            Surreal::new::<Wss>(&host).await
         } else {
-            Surreal::new::<Https>(&host).await
+            Surreal::new::<Ws>(&host).await
         }
     })
     .await
@@ -376,13 +386,11 @@ async fn published_posts(
     let query = format!(
         "SELECT *, author.* FROM post WHERE is_published = true ORDER BY created_at DESC{limit};"
     );
-    retry_async("published_posts_query", RetryConfig::default(), || async {
-        db.query(&query).await
-    })
-    .await
-    .map_err(|e| ServerFnError::<NoCustomError>::ServerError(e.to_string()))?
-    .take(0)
-    .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))
+    query_with_retry("published_posts_query", || async { db.query(&query).await })
+        .await
+        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(e.to_string()))?
+        .take(0)
+        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))
 }
 
 /// Generates the RSS feed XML by fetching published posts from the database.
@@ -496,7 +504,7 @@ pub async fn sitemap_handler(State(state): State<AppState>) -> Response<String> 
     let db = db.as_ref();
 
     // Query for published posts, ordered by creation date.
-    let query_result = retry_async("sitemap_query", RetryConfig::default(), || async {
+    let query_result = query_with_retry("sitemap_query", || async {
         db.query(
             "SELECT slug, created_at FROM post WHERE is_published = true ORDER BY created_at DESC;",
         )
@@ -677,7 +685,7 @@ pub async fn random_handler(State(state): State<AppState>) -> Response<String> {
     let AppState { db, .. } = state;
     let db = db.as_ref();
 
-    let query_result = retry_async("random_post_query", RetryConfig::default(), || async {
+    let query_result = query_with_retry("random_post_query", || async {
         db.query("SELECT slug FROM post WHERE is_published = true ORDER BY rand() LIMIT 1;")
             .await
     })
@@ -725,7 +733,7 @@ pub async fn raw_markdown_handler(
     let AppState { db, .. } = state;
     let db = db.as_ref();
 
-    let query_result = retry_async("raw_markdown_query", RetryConfig::default(), || async {
+    let query_result = query_with_retry("raw_markdown_query", || async {
         db.query("SELECT body FROM post WHERE slug = $slug AND is_published = true LIMIT 1;")
             .bind(("slug", slug.clone()))
             .await
@@ -771,6 +779,40 @@ mod tests {
         let (scheme, host) = parse_surreal_address("10.0.0.1:8000").unwrap();
         assert_eq!(scheme, "http");
         assert_eq!(host, "10.0.0.1:8000");
+    }
+
+    #[test]
+    fn parse_surreal_address_keeps_wss_encrypted() {
+        let (scheme, _) = parse_surreal_address("wss://example.com:8443/rpc").unwrap();
+        assert_eq!(scheme, "https");
+    }
+
+    #[test]
+    fn only_http_and_ws_are_unencrypted() {
+        assert!(["http", "ws", "WS"].iter().all(|p| !is_encrypted(p)));
+        assert!(
+            ["https", "wss", "HTTPS", "htps"]
+                .iter()
+                .all(|p| is_encrypted(p))
+        );
+    }
+
+    /// Production connects over `wss`. This fails if the client is built without
+    /// TLS, and panics if rustls cannot pick a crypto provider.
+    #[tokio::test]
+    async fn encrypted_connections_are_supported() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let (connection, hello) = tokio::join!(Surreal::new::<Wss>(host), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut first_byte = [0];
+            tokio::io::AsyncReadExt::read_exact(&mut socket, &mut first_byte)
+                .await
+                .unwrap();
+            first_byte[0]
+        });
+        assert_eq!(hello, 0x16, "a TLS handshake starts with this byte");
+        assert!(connection.is_err());
     }
 
     #[test]

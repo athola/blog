@@ -22,6 +22,8 @@ use leptos::server_fn::codec::GetUrl;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "ssr")]
+use crate::db::query_with_retry;
+#[cfg(feature = "ssr")]
 use leptos::server_fn::error::NoCustomError;
 #[cfg(feature = "ssr")]
 use shared_utils::{
@@ -47,7 +49,7 @@ const MAX_TAG_LEN: usize = 100;
 
 /// The database handle from the request context.
 #[cfg(feature = "ssr")]
-fn database() -> std::sync::Arc<surrealdb::Surreal<surrealdb::engine::remote::http::Client>> {
+fn database() -> std::sync::Arc<surrealdb::Surreal<crate::db::Client>> {
     leptos::prelude::expect_context::<crate::types::AppState>().db
 }
 
@@ -66,10 +68,10 @@ fn query_error(error: impl std::fmt::Display) -> ServerFnError {
     server_error(format!("Query error: {error}"))
 }
 
-/// Fetches a list of blog posts from the database.
+/// Fetches a list of published posts from the database.
 ///
 /// Posts can be filtered by a list of tags. If no tags are provided,
-/// all published posts are returned. Posts are ordered by creation date (descending).
+/// all of them are returned. Posts are ordered by creation date (descending).
 ///
 /// # Arguments
 ///
@@ -86,7 +88,7 @@ pub async fn select_posts(
 
     // Use parameterized queries to prevent SQL injection
     let posts: Vec<Post> = if tags.is_empty() {
-        let mut query = retry_async("select_posts", RetryConfig::default(), || async {
+        let mut query = query_with_retry("select_posts", || async {
             db.query(
                 "SELECT *, author.* FROM post WHERE is_published = true ORDER BY created_at DESC",
             )
@@ -106,10 +108,10 @@ pub async fn select_posts(
             }
         }
         // Use parameterized query with array binding
-        let mut query = retry_async("select_posts", RetryConfig::default(), || {
+        let mut query = query_with_retry("select_posts", || {
             let tags = tags.clone();
             async move {
-                db.query("SELECT *, author.* FROM post WHERE tags CONTAINSANY $tags ORDER BY created_at DESC")
+                db.query("SELECT *, author.* FROM post WHERE is_published = true AND tags CONTAINSANY $tags ORDER BY created_at DESC")
                     .bind(("tags", tags))
                     .await
             }
@@ -134,15 +136,13 @@ pub async fn select_tags() -> Result<BTreeMap<String, usize>, ServerFnError> {
     let db = &*database();
 
     let query = "
-    LET $tags = SELECT tags FROM post;
+    LET $tags = SELECT tags FROM post WHERE is_published = true;
     array::flatten($tags.map(|$t| $t.tags));
     "
     .to_owned();
-    let mut query = retry_async("select_tags", RetryConfig::default(), || async {
-        db.query(&query).await
-    })
-    .await
-    .map_err(database_error)?;
+    let mut query = query_with_retry("select_tags", || async { db.query(&query).await })
+        .await
+        .map_err(database_error)?;
     let tags = query.take::<Vec<String>>(1).map_err(query_error)?;
     let mut tag_map = BTreeMap::<String, usize>::new();
     for tag in tags {
@@ -152,7 +152,7 @@ pub async fn select_tags() -> Result<BTreeMap<String, usize>, ServerFnError> {
     Ok(tag_map)
 }
 
-/// Fetches a single blog post by its slug.
+/// Fetches a single published post by its slug.
 ///
 /// The post's content is processed from Markdown to HTML.
 ///
@@ -163,7 +163,7 @@ pub async fn select_tags() -> Result<BTreeMap<String, usize>, ServerFnError> {
 /// # Returns
 ///
 /// A `Result` containing a `Post` on success, `ServerFnError::Request` if there
-/// is no such post, or another `ServerFnError` if a database error occurs.
+/// is no such published post, or another `ServerFnError` if a database error occurs.
 #[server(endpoint = "/post")]
 pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
     use markdown::process_markdown;
@@ -176,10 +176,10 @@ pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
     }
 
     // Use parameterized query to prevent SQL injection
-    let mut query = retry_async("select_post", RetryConfig::default(), || {
+    let mut query = query_with_retry("select_post", || {
         let slug = slug.clone();
         async move {
-            db.query("SELECT *, author.* FROM post WHERE slug = $slug")
+            db.query("SELECT *, author.* FROM post WHERE slug = $slug AND is_published = true")
                 .bind(("slug", slug))
                 .await
         }
@@ -222,7 +222,7 @@ pub async fn increment_views(id: String) -> Result<(), ServerFnError> {
 
     // Use parameterized query to prevent SQL injection
     // SurrealDB record ID syntax: type:id (e.g., post:abc123)
-    retry_async("increment_views", RetryConfig::default(), || {
+    query_with_retry("increment_views", || {
         let id = id.clone();
         async move {
             db.query("UPDATE type::record('post', $id) SET total_views = total_views + 1")
@@ -379,11 +379,9 @@ pub async fn select_references() -> Result<Vec<Reference>, ServerFnError> {
     let db = &*database();
 
     let query_str = "SELECT * from reference WHERE is_published = true ORDER BY created_at DESC;";
-    let mut query = retry_async("select_references", RetryConfig::default(), || async {
-        db.query(query_str).await
-    })
-    .await
-    .map_err(database_error)?;
+    let mut query = query_with_retry("select_references", || async { db.query(query_str).await })
+        .await
+        .map_err(database_error)?;
     let references = query.take::<Vec<Reference>>(0).map_err(query_error)?;
     Ok(references)
 }
@@ -449,11 +447,9 @@ async fn query_project_activities<C: surrealdb::Connection>(
 #[server(prefix = "/api", endpoint = "project_activities", input = GetUrl)]
 pub async fn select_project_activities() -> Result<BTreeMap<String, Vec<Activity>>, ServerFnError> {
     let db = &*database();
-    retry_async("select_project_activities", RetryConfig::default(), || {
-        query_project_activities(db)
-    })
-    .await
-    .map_err(database_error)
+    query_with_retry("select_project_activities", || query_project_activities(db))
+        .await
+        .map_err(database_error)
 }
 
 /// Inserts an `Activity` record using SurrealDB's native API.
@@ -527,11 +523,9 @@ pub async fn create_activity(
 
     let db = &*database();
 
-    retry_async("create_activity", RetryConfig::default(), || {
-        insert_activity(db, activity.clone())
-    })
-    .await
-    .map_err(database_error)
+    query_with_retry("create_activity", || insert_activity(db, activity.clone()))
+        .await
+        .map_err(database_error)
 }
 
 /// Selects activity records from the database with pagination.
@@ -555,12 +549,11 @@ pub async fn select_activities(
 ) -> Result<Vec<crate::types::Activity>, ServerFnError> {
     let db = &*database();
 
-    let activities: Vec<Activity> =
-        retry_async("select_activities", RetryConfig::default(), || async {
-            query_activities_page(db, page).await
-        })
-        .await
-        .map_err(database_error)?;
+    let activities: Vec<Activity> = query_with_retry("select_activities", || async {
+        query_activities_page(db, page).await
+    })
+    .await
+    .map_err(database_error)?;
 
     Ok(activities)
 }

@@ -10,7 +10,7 @@ mod redirect;
 mod security;
 mod utils;
 
-use app::{component, shell, types::AppState};
+use app::{component, db::within_deadline, shell, types::AppState};
 use axum::{
     Router,
     body::Body,
@@ -44,6 +44,11 @@ use tower_http::trace::TraceLayer;
 use utils::{
     atom_handler, connect, random_handler, raw_markdown_handler, rss_handler, sitemap_handler,
 };
+
+/// Longest one attempt to connect to the database may take, its retries
+/// included. A server that accepts the connection and then says nothing would
+/// otherwise keep the site in its start-up state.
+const CONNECT_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Server functions that used to live at the site root, and where they moved.
 /// Page routes on the same paths keep serving GET.
@@ -261,7 +266,7 @@ async fn main() {
 
         async move {
             loop {
-                let db = match connect().await {
+                let db = match within_deadline("connect", CONNECT_DEADLINE, connect()).await {
                     Ok(db) => db,
                     Err(err) => {
                         logging::error!("Failed to establish SurrealDB connection: {err:?}");

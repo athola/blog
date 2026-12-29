@@ -13,7 +13,7 @@ use leptos::html::{body, head, html, link, meta, script};
 use leptos::prelude::*;
 use leptos_meta::provide_meta_context;
 #[cfg(feature = "ssr")]
-use leptos_meta::{MetaTags, Stylesheet, StylesheetProps, Title, TitleProps};
+use leptos_meta::{MetaTags, Title, TitleProps};
 use leptos_router::{
     ParamSegment, SsrMode, StaticSegment,
     components::{FlatRoutes, Route, Router},
@@ -27,6 +27,8 @@ mod archive; // Year-grouped chronological archive of posts
 mod colophon; // Colophon: site tech stack, fonts, license
 mod components; // Reusable UI components
 mod contact; // Contact page logic and components
+#[cfg(feature = "ssr")]
+pub mod db; // Database connection type and query helper
 mod home; // Homepage logic and components
 mod notes; // Notes (microblog) page that replaces /activity
 mod post; // Post display logic and components
@@ -138,19 +140,15 @@ pub fn shell(options: Arc<LeptosOptions>) -> impl IntoView {
             // Pre-paint theme attribute setter: runs before stylesheet loads
             script().inner_html(theme_prepaint),
             HydrationScripts(HydrationScriptsProps::builder().options(options).build()),
+            // Plain links, not `leptos_meta::Stylesheet`, and before `MetaTags`.
+            // In the browser, a page with its own `Link`s takes over whatever
+            // `leptos_meta` wrote, and removes it when the reader leaves.
+            link().id("leptos").rel("stylesheet").href(css_href),
+            link()
+                .id("katex")
+                .rel("stylesheet")
+                .href("/public/katex.min.css"),
             MetaTags(),
-            Stylesheet(
-                StylesheetProps::builder()
-                    .id("leptos")
-                    .href(css_href)
-                    .build(),
-            ),
-            Stylesheet(
-                StylesheetProps::builder()
-                    .id("katex")
-                    .href("/public/katex.min.css")
-                    .build(),
-            ),
             // Feed advertisements: Atom and RSS.
             // Markdown alternate per-post is added in app/src/post.rs.
             link()
@@ -166,6 +164,7 @@ pub fn shell(options: Arc<LeptosOptions>) -> impl IntoView {
             Title(
                 TitleProps::builder()
                     .text("Alex Thola's Blog | Tech Insights & Consulting")
+                    .formatter(escape_title)
                     .build(),
             ),
         )),
@@ -176,6 +175,14 @@ pub fn shell(options: Arc<LeptosOptions>) -> impl IntoView {
         <!DOCTYPE html>
         {html_comp}
     }
+}
+
+#[cfg(feature = "ssr")]
+/// Escapes a page title for the HTML document. `leptos_meta` writes titles as
+/// they are, and some contain text from the address. In the browser titles are
+/// set as plain text, so this is only for the server.
+fn escape_title(title: String) -> String {
+    title.replace('&', "&amp;").replace('<', "&lt;")
 }
 
 #[cfg(feature = "ssr")]

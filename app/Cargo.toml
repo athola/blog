@@ -23,7 +23,8 @@ ssr = [
     "dep:markdown",
     "dep:tracing",
     "dep:shared_utils",
-    "surrealdb/protocol-http",
+    "dep:tokio",
+    "surrealdb/protocol-ws",
     "surrealdb/kv-mem",
 ]
 
@@ -52,7 +53,8 @@ serde.workspace = true
 serde_json.workspace = true
 shared_utils = { workspace = true, optional = true }
 surrealdb.workspace = true
+tokio = { version = "1.47", features = ["time"], optional = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { version = "1.47", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "test-util"] }

@@ -13,12 +13,12 @@ use axum::extract::FromRef;
 #[cfg(feature = "ssr")]
 use leptos::config::LeptosOptions;
 #[cfg(feature = "ssr")]
-use surrealdb::{Surreal, engine::remote::http::Client};
+use surrealdb::Surreal;
 
 #[cfg(feature = "ssr")]
 #[derive(FromRef, Debug, Clone)]
 pub struct AppState {
-    pub db: std::sync::Arc<Surreal<Client>>,
+    pub db: std::sync::Arc<Surreal<crate::db::Client>>,
     pub leptos_options: std::sync::Arc<LeptosOptions>,
 }
 

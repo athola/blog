@@ -30,7 +30,7 @@ struct TestServer {
     /// Does not follow redirects, so tests can assert on them.
     client: Client,
     _server: Process,
-    _database: Process,
+    database: Process,
 }
 
 fn workspace_root() -> PathBuf {
@@ -68,6 +68,10 @@ fn surreal_available() -> bool {
 impl TestServer {
     /// Starts a database and a server, or returns `None` if `surreal` is missing.
     async fn start() -> Option<Self> {
+        Self::start_with_storage("memory").await
+    }
+
+    async fn start_with_storage(storage: &str) -> Option<Self> {
         if !surreal_available() {
             return None;
         }
@@ -79,15 +83,19 @@ impl TestServer {
 
         let database_addr = format!("127.0.0.1:{}", free_port());
         let database_url = format!("http://{database_addr}");
-        let mut database = Process(
-            Command::new("surreal")
-                .args(["start", "--user", "root", "--pass", "root", "--log", "warn"])
-                .args(["--bind", &database_addr, "memory"])
-                .stdin(Stdio::null())
-                .spawn()
-                .expect("start surreal"),
-        );
-        wait_until_ok(&client, &format!("{database_url}/health"), &mut database).await;
+        let database = start_database(&client, &database_url, storage).await;
+
+        // The login token of the site's user expires at once, so a client that
+        // keeps sending the token it signed in with fails every test here.
+        let define = "DEFINE NAMESPACE IF NOT EXISTS test; USE NS test; \
+                      DEFINE DATABASE IF NOT EXISTS test; \
+                      DEFINE USER site ON ROOT PASSWORD 'site' ROLES OWNER \
+                      DURATION FOR TOKEN 1s, FOR SESSION NONE;";
+        sql(&client, &database_url, define.to_string()).await;
+        // Migrate before the server starts so no page renders without tables.
+        for migration in migrations() {
+            sql(&client, &database_url, migration).await;
+        }
 
         // Leptos panics on the first page if hashing is on and this file is missing.
         let has_hash_file = Path::new(env!("CARGO_BIN_EXE_server"))
@@ -103,8 +111,8 @@ impl TestServer {
                 .env("LEPTOS_HASH_FILES", has_hash_file.to_string())
                 .env("RUST_ENV", "development")
                 .env("SURREAL_ADDRESS", &database_url)
-                .env("SURREAL_ROOT_USER", "root")
-                .env("SURREAL_ROOT_PASS", "root")
+                .env("SURREAL_ROOT_USER", "site")
+                .env("SURREAL_ROOT_PASS", "site")
                 .env("SURREAL_NS", "test")
                 .env("SURREAL_DB", "test")
                 .env("ACTIVITY_API_KEY", API_KEY)
@@ -114,13 +122,6 @@ impl TestServer {
                 .expect("start server"),
         );
 
-        let define = "DEFINE NAMESPACE IF NOT EXISTS test; USE NS test; \
-                      DEFINE DATABASE IF NOT EXISTS test;";
-        sql(&client, &database_url, define.to_string()).await;
-        // Migrate before the readiness probe so no page renders without tables.
-        for migration in migrations() {
-            sql(&client, &database_url, migration).await;
-        }
         // `/health` answers before the database is connected; the sitemap does not.
         wait_until_ok(&client, &format!("{url}/sitemap.xml"), &mut server).await;
         Some(Self {
@@ -128,7 +129,7 @@ impl TestServer {
             database_url,
             client,
             _server: server,
-            _database: database,
+            database,
         })
     }
 
@@ -172,6 +173,21 @@ impl TestServer {
         let body = self.page(&format!("/api/activities?page={page}")).await;
         serde_json::from_str(&body).expect("JSON array of activities")
     }
+}
+
+/// Starts SurrealDB at `url` and waits until it answers.
+async fn start_database(client: &Client, url: &str, storage: &str) -> Process {
+    let addr = url.trim_start_matches("http://");
+    let mut database = Process(
+        Command::new("surreal")
+            .args(["start", "--user", "root", "--pass", "root", "--log", "warn"])
+            .args(["--bind", addr, storage])
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("start surreal"),
+    );
+    wait_until_ok(client, &format!("{url}/health"), &mut database).await;
+    database
 }
 
 /// Polls `url` until it returns 200, failing early if `process` exits.
@@ -343,10 +359,101 @@ async fn serves_published_posts_in_pages_and_feeds() {
     let raw = server.get("/post/tom-jerry/raw.md").await;
     assert!(header(&raw, "content-type").starts_with("text/markdown"));
     assert!(raw.text().await.unwrap().contains("Some **bold** text"));
-    assert_eq!(
-        server.get("/post/secret/raw.md").await.status(),
-        StatusCode::NOT_FOUND
+}
+
+#[tokio::test]
+async fn drafts_are_not_public() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    // The slug comes from the title, so the draft's address is known.
+    server
+        .sql(
+            "CREATE author:ada SET name = 'Ada', email = 'ada@example.com';
+             CREATE post:live SET title = 'Live Post', summary = 'A summary',
+                 body = 'Shown', tags = ['rust'], author = author:ada, is_published = true;
+             CREATE post:other SET title = 'Other Topic', summary = 'A summary',
+                 body = 'Shown', tags = ['web'], author = author:ada, is_published = true;
+             CREATE post:draft SET title = 'Secret Draft', summary = 'Hidden',
+                 body = 'Hidden', tags = ['rust', 'unannounced'], author = author:ada;"
+                .to_string(),
+        )
+        .await;
+
+    let topic = server.page("/archive?tag=rust").await;
+    assert!(
+        topic.contains(r#"href="/post/live-post""#),
+        "the topic lists its post"
     );
+    assert!(!topic.contains("Other Topic"), "and no other topic's");
+    assert!(!topic.contains("Secret Draft"), "the topic hides drafts");
+    assert!(topic.contains("rust (1)"), "drafts are not counted");
+    assert!(!topic.contains("unannounced"), "no topics from drafts");
+
+    assert_eq!(server.get("/post/live-post").await.status(), StatusCode::OK);
+    for path in ["/post/secret-draft", "/post/secret-draft/raw.md"] {
+        let response = server.get(path).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(!response.text().await.unwrap().contains("Hidden"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn text_from_the_address_cannot_leave_the_title() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    let page = server
+        .page("/archive?tag=%3C/title%3E%3Cb%3EQ%26A%3C/b%3E")
+        .await;
+    assert_eq!(page.matches("</title>").count(), 1, "one title: {page}");
+    assert!(page.contains("<title>Writing about &lt;/title>&lt;b>Q&amp;A&lt;/b> |"));
+}
+
+/// `leptos_meta` removes a stylesheet it manages when a page that opened with
+/// extra links, such as a post, is left. The site's own must stay out of its hands.
+#[tokio::test]
+async fn stylesheets_are_not_managed_by_leptos_meta() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    let page = server.page("/about").await;
+    let head = page.split("</head>").next().unwrap();
+    let (written, managed) = head.split_once("<!--HEAD-->").expect("leptos_meta marker");
+    assert_eq!(written.matches(r#"rel="stylesheet""#).count(), 2, "{head}");
+    assert!(!managed.contains("stylesheet"), "{head}");
+}
+
+#[tokio::test]
+async fn recovers_from_an_expired_login_and_a_database_restart() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("db-{}", free_port()));
+    let storage = format!("surrealkv://{}", directory.display());
+    let Some(mut server) = TestServer::start_with_storage(&storage).await else {
+        return;
+    };
+
+    // Longer than the login token lasts.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(server.get("/rss.xml").await.status(), StatusCode::OK);
+
+    server.database.0.kill().expect("stop the database");
+    server.database.0.wait().expect("database exit status");
+    let started = Instant::now();
+    let failed = server.get("/rss.xml").await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "an outage must fail, not hang"
+    );
+
+    server.database = start_database(&server.client, &server.database_url, &storage).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while server.get("/rss.xml").await.status() != StatusCode::OK {
+        assert!(Instant::now() < deadline, "the site did not reconnect");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    drop(server);
+    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[tokio::test]

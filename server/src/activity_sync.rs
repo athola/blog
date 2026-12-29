@@ -4,6 +4,7 @@
 //! Each source is off until its environment variables are set. Record ids are
 //! built from the source's own ids, so syncing the same item twice is harmless.
 
+use app::db::{QUERY_DEADLINE, within_deadline};
 use app::types::{Activity, GITHUB_ID_PREFIX, X_ID_PREFIX};
 use reqwest::header::{AUTHORIZATION, ETAG, HeaderValue, IF_NONE_MATCH};
 use reqwest::{Client, StatusCode};
@@ -85,24 +86,30 @@ fn report(source: &str, result: Result<usize, Error>) {
 async fn store<C: Connection>(db: &Surreal<C>, rows: Vec<Activity>) -> Result<usize, Error> {
     let count = rows.len();
     if count > 0 {
-        db.query("INSERT IGNORE INTO activity $rows RETURN NONE")
-            .bind(("rows", rows))
-            .await?
-            .check()?;
+        within_deadline("store_activities", QUERY_DEADLINE, async {
+            db.query("INSERT IGNORE INTO activity $rows RETURN NONE")
+                .bind(("rows", rows))
+                .await?
+                .check()
+        })
+        .await?;
     }
     Ok(count)
 }
 
 /// Record keys already stored that start with `prefix`.
 async fn stored_keys<C: Connection>(db: &Surreal<C>, prefix: &str) -> Result<Vec<String>, Error> {
-    Ok(db
-        .query(
+    let keys = within_deadline("stored_activity_keys", QUERY_DEADLINE, async {
+        db.query(
             "SELECT VALUE <string>record::id(id) FROM activity \
              WHERE string::starts_with(<string>record::id(id), $prefix)",
         )
         .bind(("prefix", prefix.to_string()))
         .await?
-        .take(0)?)
+        .take(0)
+    })
+    .await?;
+    Ok(keys)
 }
 
 fn shorten(text: &str) -> String {
