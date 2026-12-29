@@ -67,7 +67,7 @@ curl -sS -X POST \
 
 ### `POST /api/tags`
 
-Fetch all tags and counts.
+Fetch the tags of published posts, with counts.
 
 ```bash
 curl -sS -X POST https://<your-domain>/api/tags
@@ -75,7 +75,7 @@ curl -sS -X POST https://<your-domain>/api/tags
 
 ### `POST /api/post`
 
-Fetch a single post by slug.
+Fetch a single published post by slug.
 
 - Inputs: `slug` (required)
 

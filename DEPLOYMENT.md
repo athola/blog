@@ -41,10 +41,9 @@ packages:
   - ufw
   - fail2ban
 runcmd:
-  - mkdir -p /root/.surrealdb
-  - curl -sSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
-  - tar -xzf /tmp/surreal.tgz -C /root/.surrealdb
-  - chmod +x /root/.surrealdb/surreal
+  - curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
+  - tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal
+  - chmod 755 /usr/local/bin/surreal
   - rm /tmp/surreal.tgz
   - useradd -r -s /bin/false surrealdb
   - mkdir -p /var/lib/surrealdb
@@ -61,10 +60,10 @@ write_files:
       User=surrealdb
       Group=surrealdb
       EnvironmentFile=/etc/surrealdb/env
-      ExecStart=/root/.surrealdb/surreal start \
-        --bind 0.0.0.0:8000 \
+      ExecStart=/usr/local/bin/surreal start \
+        --bind 127.0.0.1:8000 \
         --log info \
-        file:/var/lib/surrealdb/data.db
+        surrealkv:///var/lib/surrealdb/data
       Restart=always
       RestartSec=10
       [Install]
@@ -85,39 +84,107 @@ the live site down, because the currently deployed 2.x app cannot reach a 3.x
 server.
 
 Because the storage format changed, export on 2.x and re-import on 3.x rather
-than swapping the binary in place. Namespace and database come from the
-`SURREAL_NS` / `SURREAL_DB` App Platform env vars (default `rustblog`). On the
-droplet:
+than swapping the binary in place. Merging to `master` deploys the application
+straight away, so run the first script well before that. It leaves the live
+database running.
+
+**Before you start:** the new service listens on `127.0.0.1` only, behind
+Caddy. Check that `SURREAL_ADDRESS` in App Platform is
+`https://db.YOUR_DOMAIN:8443` and that `https://db.YOUR_DOMAIN:8443/health`
+answers. If the application still uses the private address on port 8000, set up
+[Caddy](#part-1b-tls-reverse-proxy-caddy) first, or it loses the database.
+
+Save each script on the droplet and run it as root with `bash`. Do not paste the
+lines into a shell: a failure must stop the script, not close your session. `NS`
+and `DB` must match `SURREAL_NS` and `SURREAL_DB` in App Platform. They are not
+in `/etc/surrealdb/env`, and an export with the wrong names succeeds but is
+empty.
+
+`/root/upgrade-1-prepare.sh` installs 3.1.5 beside the old binary, exports the
+live data and rehearses the import:
 
 ```bash
-source /etc/surrealdb/env
-NS="${SURREAL_NS:-rustblog}"; DB="${SURREAL_DB:-rustblog}"
+#!/bin/bash
+set -euo pipefail
+set -a; source /etc/surrealdb/env; set +a
+NS=production; DB=alexthola_blog
+OLD=/root/.surrealdb/surreal   # the 2.x binary the service runs now
+NEW=/usr/local/bin/surreal-3.1.5
 
-# 1. Export a portable dump from the running 2.x server, then snapshot the dir.
-/root/.surrealdb/surreal export --conn http://127.0.0.1:8000 \
+# 1. Install 3.1.5 beside the old binary.
+curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
+mkdir -p /tmp/surreal-3 && tar -xzf /tmp/surreal.tgz -C /tmp/surreal-3
+install -m 755 /tmp/surreal-3/surreal "$NEW"
+
+# 2. Export from the running 2.x server. 3.x renamed `string::is::email` to
+#    `string::is_email`, so fix the schema lines and leave the posts alone.
+"$OLD" export --endpoint http://127.0.0.1:8000 \
   --user "$SURREAL_USER" --pass "$SURREAL_PASS" --ns "$NS" --db "$DB" \
   /root/backup-2x.surql
-sudo systemctl stop surrealdb
-sudo cp -a /var/lib/surrealdb /var/lib/surrealdb.bak."$(date +%Y%m%d)"
+sed '/^DEFINE /s/string::is::/string::is_/g' /root/backup-2x.surql > /root/import-3x.surql
+grep -q '^INSERT' /root/import-3x.surql || { echo "The export is empty: check NS and DB"; exit 1; }
 
-# 2. Install the pinned 3.1.5 binary.
-curl -sSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
-sudo tar -xzf /tmp/surreal.tgz -C /root/.surrealdb && sudo chmod +x /root/.surrealdb/surreal
-/root/.surrealdb/surreal version   # expect 3.1.5
-
-# 3. Start on a fresh data dir and import the dump.
-sudo mv /var/lib/surrealdb/data.db /var/lib/surrealdb/data.db.2x
-sudo systemctl start surrealdb
-/root/.surrealdb/surreal import --conn http://127.0.0.1:8000 \
-  --user "$SURREAL_USER" --pass "$SURREAL_PASS" --ns "$NS" --db "$DB" \
-  /root/backup-2x.surql
-
-# 4. Verify record counts, then deploy the 3.x application image.
+# 3. Rehearse the import on a throwaway 3.1.5 server.
+"$NEW" start --user root --pass rehearsal --bind 127.0.0.1:8001 memory &
+trap "kill $!" EXIT
+sleep 5
+"$NEW" import --endpoint http://127.0.0.1:8001 --user root --pass rehearsal \
+  --ns "$NS" --db "$DB" /root/import-3x.surql
+echo "Ready to upgrade"
 ```
 
-Roll back by stopping the service, restoring `data.db.2x`, and reinstalling the
-2.6.3 binary if the import or the app smoke test fails. Confirm the exact
-`export` / `import` flags with `surreal export --help` for each binary version.
+If it ends with `Ready to upgrade`, save the systemd unit from the cloud-init
+script above as `/root/surrealdb-3x.service`, without the indentation. It runs
+`/usr/local/bin/surreal` on `surrealkv:///var/lib/surrealdb/data`.
+
+Then start the change window. Posts edited since the export are not in it, so
+run the first script again if there were any. `/root/upgrade-2-switch.sh` stops
+2.x and starts 3.1.5 with the data:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+set -a; source /etc/surrealdb/env; set +a
+NS=production; DB=alexthola_blog
+NEW=/usr/local/bin/surreal-3.1.5
+UNIT=/etc/systemd/system/surrealdb.service
+
+# Stop before touching the live database if anything is missing.
+test -x "$NEW"
+test -s /root/import-3x.surql
+grep -q 'surrealkv:///var/lib/surrealdb/data$' /root/surrealdb-3x.service
+test ! -e /root/surrealdb-2x.service   # left by an earlier run: roll back first
+
+# 4. Stop 2.x. Its data in /var/lib/surrealdb/data.db stays where it is.
+cp -a "$UNIT" /root/surrealdb-2x.service
+systemctl stop surrealdb
+
+# 5. Start 3.1.5 on an empty data directory.
+install -m 755 "$NEW" /usr/local/bin/surreal
+install -m 644 /root/surrealdb-3x.service "$UNIT"
+systemctl daemon-reload
+systemctl enable --now surrealdb
+for _ in $(seq 30); do
+  curl -fs http://127.0.0.1:8000/health && break
+  sleep 1
+done
+
+# 6. Import, then print the counts to compare with the old site.
+/usr/local/bin/surreal import --endpoint http://127.0.0.1:8000 \
+  --user "$SURREAL_USER" --pass "$SURREAL_PASS" --ns "$NS" --db "$DB" \
+  /root/import-3x.surql
+curl -fsS -u "$SURREAL_USER:$SURREAL_PASS" -H 'Accept: application/json' \
+  -H "Surreal-NS: $NS" -H "Surreal-DB: $DB" http://127.0.0.1:8000/sql \
+  --data 'SELECT count() FROM post GROUP ALL; SELECT count() FROM reference GROUP ALL;'
+```
+
+Then apply the migrations as in [Initialize the Database](#6-initialize-the-database)
+and deploy the application.
+
+To roll back, stop the service, move `/root/surrealdb-2x.service` back to
+`/etc/systemd/system/surrealdb.service`, run `systemctl daemon-reload` and start
+it again. The 2.x binary and data are untouched. Before another attempt, delete
+`/var/lib/surrealdb/data`, or the import adds to the half-finished one. Redeploy the previous application version as well.
 
 ### Post-Provisioning Steps
 
@@ -140,8 +207,9 @@ EOF
 sudo chmod 600 /etc/surrealdb/env
 sudo chown root:surrealdb /etc/surrealdb/env
 
-# Reload the service to apply changes
+# Start the service now and after every reboot
 sudo systemctl daemon-reload
+sudo systemctl enable surrealdb
 sudo systemctl restart surrealdb
 
 # Verify password is NOT visible in process args
@@ -162,12 +230,8 @@ sudo ufw allow from YOUR_ADMIN_IP to any port 22
 sudo ufw allow 80/tcp comment 'Caddy ACME'
 sudo ufw allow 8443/tcp comment 'Caddy HTTPS for SurrealDB proxy'
 
-# SurrealDB on port 8000 stays loopback-only (no UFW rule needed; the
-# systemd unit binds to 0.0.0.0 but UFW's default-deny policy keeps it
-# reachable only via 127.0.0.1, which is what Caddy uses).
-# To be explicit and survive future bind changes, you can additionally
-# pin SurrealDB to localhost in the unit:
-#   ExecStart=... --bind 127.0.0.1:8000 ...
+# SurrealDB on port 8000 needs no rule: the systemd unit binds to 127.0.0.1,
+# which is what Caddy uses.
 
 # Enable the firewall
 sudo ufw enable
@@ -183,7 +247,8 @@ If you prefer manual Droplet configuration over the cloud-init script, create a 
 
 ```bash
 ssh root@YOUR_DROPLET_IP
-curl -sSf https://install.surrealdb.com | sh
+curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
+tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal && chmod 755 /usr/local/bin/surreal
 ```
 
 **2. Create Service User**
@@ -206,7 +271,7 @@ sudo systemctl enable --now surrealdb
 
 **4. Finish provisioning**
 
-Before continuing to Part 1b, run **Post-Provisioning Steps 1-2** (password and firewall) from the cloud-init flow above. Without them, SurrealDB stays reachable on `0.0.0.0:8000` with no auth password set and no firewall.
+Before continuing to Part 1b, run **Post-Provisioning Steps 1-2** (password and firewall) from the cloud-init flow above. The service cannot start without the password file, and the firewall limits what else is reachable on the droplet.
 
 ## Part 1b: TLS Reverse Proxy (Caddy)
 
@@ -259,6 +324,8 @@ sudo journalctl -u caddy -n 50 | grep -i 'certificate obtained'
 curl -v https://db.YOUR_DOMAIN:8443/health   # expect HTTP/2 200
 ```
 
+The application talks to SurrealDB over a WebSocket at `wss://db.YOUR_DOMAIN:8443/rpc`. Keep `https://` in `SURREAL_ADDRESS`: the migration commands and the deploy workflow use the same address. `reverse_proxy` passes WebSockets through without extra settings.
+
 Let's Encrypt issues the certificate via HTTP-01 on port 80 (opened in step 2 of Part 1). Renewal happens automatically. If port 80 is ever blocked or DNS changes, the cert will silently expire after ~30 days, so revisit this verification step whenever droplet networking changes.
 
 ## Part 2: Application Deployment
@@ -277,7 +344,7 @@ Once the database is running, deploy the application on the DigitalOcean App Pla
 
 -   **Name**: A descriptive name, e.g., `blog-web`.
 -   **Region**: Match the database droplet's region.
--   **Instance Size**: Basic is sufficient. No Professional-tier upgrade is needed since the app reaches SurrealDB over public HTTPS (via Caddy), not VPC private networking.
+-   **Instance Size**: Basic is sufficient. No Professional-tier upgrade is needed since the app reaches SurrealDB over an encrypted WebSocket (via Caddy), not VPC private networking.
 -   **HTTP Port**: Set to `8080`.
 
 ### 3. Set Environment Variables
@@ -328,18 +395,23 @@ export SURREAL_DB="alexthola_blog"
 export SURREAL_ROOT_USER="root"
 export SURREAL_ROOT_PASS="YOUR_SECURE_PASSWORD"
 
-# Apply migrations through the Caddy proxy in numeric order.
-# `surreal sql` does not abort on per-statement errors, so loop file-by-file
-# and stop on the first non-zero exit so a partial schema can't go unnoticed.
-set -e
+# Apply migrations through the Caddy proxy in numeric order. Needs `jq`.
+# `surreal sql` exits 0 even when statements fail, and `surreal import` skips
+# events, so send each file to the HTTP endpoint and check every result.
+# The parentheses keep a failure from closing your shell.
+(
+set -euo pipefail
+run_sql() {
+  curl -sS --fail-with-body -u "$SURREAL_ROOT_USER:$SURREAL_ROOT_PASS" \
+    -H 'Accept: application/json' "$@" "$SURREAL_ADDRESS/sql" |
+    jq -e 'all(.[]; .status == "OK")' > /dev/null
+}
+run_sql --data-binary "DEFINE NAMESPACE IF NOT EXISTS $SURREAL_NS; USE NS $SURREAL_NS; DEFINE DATABASE IF NOT EXISTS $SURREAL_DB;"
 for migration in migrations/00*.surql; do
   echo "Applying ${migration}..."
-  surreal sql \
-    --conn "$SURREAL_ADDRESS" \
-    --user "$SURREAL_ROOT_USER" --pass "$SURREAL_ROOT_PASS" \
-    --ns "$SURREAL_NS" --db "$SURREAL_DB" \
-    < "$migration"
+  run_sql -H "Surreal-NS: $SURREAL_NS" -H "Surreal-DB: $SURREAL_DB" --data-binary @"$migration"
 done
+)
 ```
 
 **Note**: SurrealDB on port 8000 is bound to `127.0.0.1` and not opened in UFW, so direct `http://PUBLIC_IP:8000` connections are unreachable from off-droplet. Run all admin traffic through the public Caddy endpoint (`db.YOUR_DOMAIN:8443`) or SSH into the droplet and run `surreal sql` locally against `http://localhost:8000`.
@@ -444,7 +516,7 @@ doctl apps logs <APP_ID> --type=run --follow
 doctl apps restart <APP_ID>
 
 # Create a manual database backup
-surreal export --conn $SURREAL_ADDRESS --user $SURREAL_ROOT_USER --pass $SURREAL_ROOT_PASS --ns $SURREAL_NS --db $SURREAL_DB backup.surql
+surreal export --endpoint $SURREAL_ADDRESS --user $SURREAL_ROOT_USER --pass $SURREAL_ROOT_PASS --ns $SURREAL_NS --db $SURREAL_DB backup.surql
 
 # List droplets by tag
 doctl compute droplet list --tag-name blog
