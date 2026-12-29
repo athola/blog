@@ -284,16 +284,16 @@ fn validate_contact_email(input: &str) -> Result<String, String> {
 /// non-empty plus a maximum length. `field` labels the field in error messages.
 #[cfg(feature = "ssr")]
 fn sanitize_required_field(value: &str, field: &str, max_len: usize) -> Result<String, String> {
-    let sanitized = sanitize_html(value.trim());
-    if sanitized.is_empty() {
+    let value = value.trim();
+    if value.is_empty() {
         return Err(format!("{field} is empty."));
     }
-    if sanitized.len() > max_len {
+    if value.chars().count() > max_len {
         return Err(format!(
             "{field} is too long. The limit is {max_len} characters."
         ));
     }
-    Ok(sanitized)
+    Ok(sanitize_html(value))
 }
 
 /// Handles contact form submissions by sending an email.
@@ -606,6 +606,8 @@ mod tests {
         );
         assert!(sanitize_required_field("   ", "Name", 100).is_err());
         assert!(sanitize_required_field("abcdef", "Name", 5).is_err());
+        // The limit is in characters as typed, like the field's `maxlength`.
+        assert!(sanitize_required_field("é<&'\"", "Name", 5).is_ok());
     }
 
     /// In-memory database with the real `activity` table definition.
