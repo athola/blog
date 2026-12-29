@@ -8,7 +8,7 @@ use leptos::{
 use leptos_meta::{Title, TitleProps};
 
 use crate::api::{ACTIVITIES_PER_PAGE, select_activities};
-use crate::components::{date, load_failed, page_head};
+use crate::components::{date, load_failed, page_head, when_loaded};
 use crate::types::Activity;
 
 /// Renders the /notes route.
@@ -46,11 +46,12 @@ pub fn component() -> impl IntoView {
                         .class("stack")
                         .child(notes.into_iter().map(row).collect::<Vec<_>>()),
                     div()
-                        .class("stack mt-11 empty:hidden")
+                        .class("stack")
+                        .attr("aria-live", "polite")
                         .child(move || older.get().into_iter().map(row).collect::<Vec<_>>()),
                     move || {
                         failed.get().then(|| {
-                            p().class("notice more")
+                            p().class("notice")
                                 .attr("role", "alert")
                                 .child("Older notes didn't load. Try again.")
                         })
@@ -58,11 +59,14 @@ pub fn component() -> impl IntoView {
                     move || {
                         (first_page_full && last_page_full.get()).then(|| {
                             button()
-                                .class("button more")
+                                .class("key")
                                 .attr("type", "button")
-                                .prop("disabled", move || loading.get())
+                                // Not `disabled`, which would drop the focus.
+                                .attr("aria-disabled", move || loading.get().to_string())
                                 .on(ev::click, move |_| {
-                                    load_older.dispatch(pages_loaded.get_untracked());
+                                    if !loading.get_untracked() {
+                                        load_older.dispatch(pages_loaded.get_untracked());
+                                    }
                                 })
                                 .child(move || {
                                     if loading.get() {
@@ -85,17 +89,12 @@ pub fn component() -> impl IntoView {
             "Notes",
             "Short posts and links, along with what I've been doing on GitHub and X.",
         ),
-        div().class("wrap page").child(Suspense(
-            SuspenseProps::builder()
-                .fallback(|| p().class("soft").attr("role", "status").child("Loading"))
-                .children(TypedChildren::to_children(move || list))
-                .build(),
-        )),
+        when_loaded(list),
     )
 }
 
 /// A note with its date alongside.
-fn row(note: Activity) -> impl IntoView {
+pub fn row(note: Activity) -> impl IntoView {
     let created = date::component(&note.created_at, true);
     let origin = note.origin();
     let tags = note.tags.join(", ");
@@ -106,28 +105,15 @@ fn row(note: Activity) -> impl IntoView {
     };
     let source = note.source.clone().filter(|_| origin.is_none());
     article().class("entry").child((
-        div().class("aside").child((
+        div().child((
             created,
-            origin.map(|origin| p().class("ui soft").child(origin)),
+            origin.map(|origin| p().class("soft").child(origin)),
         )),
         div().child((
             text(&note),
-            (!tags.is_empty()).then(|| p().class("ui soft mt-1").child(tags)),
-            source.map(|href| {
-                p().class("ui mt-1")
-                    .child(outbound(href, source_label.to_string()))
-            }),
+            (!tags.is_empty()).then(|| p().class("soft").child(tags)),
+            source.map(|href| p().child(outbound(href, source_label.to_string()))),
         )),
-    ))
-}
-
-/// A note in a narrow column, date first.
-pub fn brief(note: Activity) -> impl IntoView {
-    let origin = note.origin().map(|origin| format!(" on {origin}"));
-    article().child((
-        text(&note),
-        p().class("ui soft")
-            .child((date::component(&note.created_at, true), origin)),
     ))
 }
 
@@ -145,6 +131,5 @@ fn text(note: &Activity) -> AnyView {
 pub fn outbound(href: String, label: String) -> impl IntoView {
     a().href(href)
         .attr("rel", "noopener noreferrer")
-        .class("link")
         .child(label)
 }

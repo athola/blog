@@ -7,7 +7,7 @@ use leptos::{
 use leptos_meta::{Title, TitleProps};
 
 use crate::api::{select_project_activities, select_references};
-use crate::components::{date, load_failed, page_head};
+use crate::components::{date, figure, load_failed, page_head, when_loaded};
 use crate::notes::outbound;
 use crate::types::{Activity, Reference};
 
@@ -42,12 +42,7 @@ pub fn component() -> impl IntoView {
             "Things I've built or worked on, mostly fast solutions to network and operating \
              system problems. I also consult on Rust architecture, observability and runtime tuning.",
         ),
-        div().class("wrap page").child(Suspense(
-            SuspenseProps::builder()
-                .fallback(|| p().class("soft").attr("role", "status").child("Loading"))
-                .children(TypedChildren::to_children(move || list))
-                .build(),
-        )),
+        when_loaded(list),
     )
 }
 
@@ -64,19 +59,20 @@ fn row(project: Reference, recent: Vec<Activity>) -> impl IntoView {
         .join(", ");
 
     article().class("project").child((
-        h2().child(outbound(project.url, project.title)),
-        p().child(project.description),
-        div().class("languages").attr("aria-hidden", "true").child(
-            languages
-                .into_iter()
-                .map(|(_, percent)| span().attr("style", format!("flex-grow:{percent}")))
-                .collect::<Vec<_>>(),
-        ),
-        p().class("ui soft").child(breakdown),
-        (!recent.is_empty()).then(|| {
-            (
-                h3().child("Latest activity"),
-                div().class("stack-tight").child(
+        figure::plate(&project.title),
+        div().child((
+            h2().child(outbound(project.url, project.title)),
+            p().child(project.description),
+            div().class("languages").attr("aria-hidden", "true").child(
+                languages
+                    .into_iter()
+                    .map(|(_, percent)| span().attr("style", format!("flex-grow:{percent}")))
+                    .collect::<Vec<_>>(),
+            ),
+            p().class("soft").child(breakdown),
+            (!recent.is_empty()).then(|| {
+                (
+                    h3().child("Latest activity"),
                     recent
                         .into_iter()
                         .map(|activity| {
@@ -89,8 +85,8 @@ fn row(project: Reference, recent: Vec<Activity>) -> impl IntoView {
                             ))
                         })
                         .collect::<Vec<_>>(),
-                ),
-            )
-        }),
+                )
+            }),
+        )),
     ))
 }

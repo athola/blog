@@ -11,7 +11,7 @@ Refer to the main [Security Policy](../SECURITY.md) for more information.
 ## Application Security
 
 -   **Content Security Policy (CSP)**: A strict CSP is enforced via Axum middleware (defined in `server/src/security.rs`). This mitigates XSS risks by restricting which resources can be loaded.
--   **Rate Limiting**: An in-memory rate limiter is used to block IP addresses that make more than 100 requests per minute, preventing simple denial-of-service attacks.
+-   **Rate Limiting**: An in-memory rate limiter is used to block IP addresses that make more than 100 requests per minute (fonts, figures, styles and scripts are not counted), preventing simple denial-of-service attacks.
 -   **XSS Protection**: Leptos provides built-in XSS protection by automatically escaping all rendered data.
 -   **SQL Injection Prevention**: All database queries are parameterized to prevent SQL injection attacks.
 

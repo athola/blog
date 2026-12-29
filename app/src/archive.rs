@@ -1,75 +1,80 @@
-//! Every post, grouped by year. `?tag=` narrows the list to one topic.
+//! Every post, grouped by year. `?tag=` narrows the list to one topic, and `?q=`
+//! to the posts that contain some words.
 //!
-//! The whole list is rendered at once. See PLAN.md for pagination.
+//! The whole list is loaded once, so narrowing it is immediate. See PLAN.md for
+//! pagination.
 
 use leptos::{
-    html::{a, div, h2, nav, section},
+    html::{a, aside, div, h1, h2, li, p, section, ul},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
 use leptos_router::hooks::use_query_map;
 
-use crate::api::{select_posts, select_tags};
-use crate::components::{load_failed, page_head, post_row};
-use crate::types::Post;
+use crate::api::select_post_cards;
+use crate::catalog::{by_topic, matches};
+use crate::components::{load_failed, page_head, post_row, topic_href, when_loaded};
+use crate::types::PostCard;
 
 /// Renders the /archive route.
 pub fn component() -> impl IntoView {
     let query = use_query_map();
-    let tag = Memo::new(move |_| query.with(|query| query.get("tag").unwrap_or_default()));
-
-    let posts = Resource::new_blocking(
-        move || tag.get(),
-        |tag| async move {
-            let filter = if tag.is_empty() { vec![] } else { vec![tag] };
-            select_posts(filter).await
-        },
-    );
-    let tags = Resource::new_blocking(
-        || (),
-        |()| async { select_tags().await.unwrap_or_default() },
-    );
+    let parameter = move |name: &'static str| {
+        Memo::new(move |_| query.with(|query| query.get(name).unwrap_or_default()))
+    };
+    let (tag, words) = (parameter("tag"), parameter("q"));
+    let posts = Resource::new_blocking(|| (), |()| select_post_cards());
 
     let page = move || {
-        let tag = tag.get();
-        let (tags, posts) = (tags.get()?, posts.get()?);
-        let lead = match &posts {
-            Ok(posts) => describe(posts.len(), &tag),
-            Err(_) => String::new(),
+        let posts = match posts.get()? {
+            Ok(posts) => posts,
+            Err(_) => return Some(load_failed("The posts")),
         };
-        let list = match posts {
-            Err(_) => load_failed("The posts"),
-            Ok(posts) => group_by_year(posts)
-                .into_iter()
-                .map(|(year, posts)| year_group(year, posts))
+        let topics = by_topic(&posts);
+        let total = posts.len();
+        let shown = Memo::new(move |_| {
+            let (tag, words) = (tag.get(), words.get());
+            posts
+                .iter()
+                .filter(|post| tag.is_empty() || post.tags.contains(&tag))
+                .filter(|post| matches(post, &words))
+                .cloned()
                 .collect::<Vec<_>>()
+        });
+        let results = div().child((
+            p().class("count")
+                .attr("role", "status")
+                .child(move || shown.with(|posts| describe(posts.len(), &tag.get(), &words.get()))),
+            move || {
+                group_by_year(shown.get())
+                    .into_iter()
+                    .map(|(year, posts)| year_group(year, posts))
+                    .collect::<Vec<_>>()
+            },
+        ));
+        if topics.is_empty() {
+            return Some(results.into_any());
+        }
+        let links = std::iter::once((String::new(), total))
+            .chain(
+                topics
+                    .into_iter()
+                    .map(|(topic, posts)| (topic, posts.len())),
+            )
+            .map(|(topic, count)| topic_link(topic, count, tag))
+            .collect::<Vec<_>>();
+        Some(
+            div()
+                .class("columns")
+                .child((
+                    aside()
+                        .class("rail topics")
+                        .attr("aria-labelledby", "topics")
+                        .child((h2().attr("id", "topics").child("Topics"), ul().child(links))),
+                    results,
+                ))
                 .into_any(),
-        };
-        Some((
-            page_head::component("Writing", lead),
-            div().class("wrap page").child((
-                nav()
-                    .class("topics ui mb-16")
-                    .attr("aria-label", "Topics")
-                    .child((
-                        topic(
-                            "Everything".to_string(),
-                            "/archive".to_string(),
-                            tag.is_empty(),
-                        ),
-                        tags.into_iter()
-                            .map(|(name, count)| {
-                                topic(
-                                    format!("{name} ({count})"),
-                                    format!("/archive?tag={name}"),
-                                    name == tag,
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )),
-                list,
-            )),
-        ))
+        )
     };
 
     (
@@ -81,54 +86,62 @@ pub fn component() -> impl IntoView {
                 })
                 .build(),
         ),
-        Suspense(
-            SuspenseProps::builder()
-                .fallback(page_head::loading)
-                .children(TypedChildren::to_children(move || page))
-                .build(),
-        ),
+        page_head::description("Every post by Alex Thola, by year and topic."),
+        div().class("page-head").child(h1().child("Writing")),
+        when_loaded(page),
     )
 }
 
-fn topic(label: String, href: String, current: bool) -> impl IntoView {
-    a().href(href)
-        .class("link")
-        .attr("aria-current", current.then_some("true"))
-        .child(label)
-}
-
-/// "12 posts", "1 post about rust", "Nothing about cobol yet".
-fn describe(count: usize, tag: &str) -> String {
-    let about = if tag.is_empty() {
-        String::new()
+/// The link for one topic, or for everything if `topic` is empty.
+fn topic_link(topic: String, count: usize, current: Memo<String>) -> impl IntoView {
+    let (href, label) = if topic.is_empty() {
+        ("/archive".to_string(), "everything".to_string())
     } else {
-        format!(" about {tag}")
+        (topic_href(&topic), topic.clone())
     };
-    match count {
-        0 => format!("Nothing{about} yet"),
-        1 => format!("1 post{about}"),
-        _ => format!("{count} posts{about}"),
-    }
+    li().child(
+        a().href(href)
+            .attr("aria-current", move || {
+                current.with(|current| *current == topic).then_some("true")
+            })
+            .child(format!("{label} ({count})")),
+    )
 }
 
-fn year_group(year: String, posts: Vec<Post>) -> impl IntoView {
+/// "12 posts", "1 post about rust", "No posts with “cobol”".
+fn describe(count: usize, tag: &str, words: &str) -> String {
+    let mut text = match count {
+        0 => "No posts".to_string(),
+        1 => "1 post".to_string(),
+        _ => format!("{count} posts"),
+    };
+    if !tag.is_empty() {
+        text.push_str(&format!(" about {tag}"));
+    }
+    if !words.trim().is_empty() {
+        text.push_str(&format!(" with “{}”", words.trim()));
+    } else if count == 0 {
+        text.push_str(" yet");
+    }
+    text
+}
+
+fn year_group(year: String, posts: Vec<PostCard>) -> impl IntoView {
     let dated = year != UNDATED;
-    section().class("year").attr("id", year.clone()).child((
+    section().class("department").child((
         h2().child(year),
-        div().class("stack").child(
-            posts
-                .into_iter()
-                .map(|post| post_row::component(post, !dated))
-                .collect::<Vec<_>>(),
-        ),
+        posts
+            .into_iter()
+            .map(|post| post_row::component(post, !dated))
+            .collect::<Vec<_>>(),
     ))
 }
 
 const UNDATED: &str = "Undated";
 
 /// Groups posts by the year they were created, keeping their order.
-fn group_by_year(posts: Vec<Post>) -> Vec<(String, Vec<Post>)> {
-    let mut groups: Vec<(String, Vec<Post>)> = Vec::new();
+fn group_by_year(posts: Vec<PostCard>) -> Vec<(String, Vec<PostCard>)> {
+    let mut groups: Vec<(String, Vec<PostCard>)> = Vec::new();
     for post in posts {
         let year = match post.created_at.split('-').next() {
             Some(year) if year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) => year,
@@ -149,9 +162,9 @@ mod tests {
 
     #[test]
     fn group_by_year_keeps_order_and_collects_undated_posts() {
-        let posts = ["2026-04-01", "2026-01-01", "2025-12-31", "garbage"].map(|date| Post {
+        let posts = ["2026-04-01", "2026-01-01", "2025-12-31", "garbage"].map(|date| PostCard {
             created_at: date.to_string().into(),
-            ..Post::default()
+            ..PostCard::default()
         });
         let groups: Vec<(String, usize)> = group_by_year(posts.to_vec())
             .into_iter()
@@ -167,8 +180,14 @@ mod tests {
 
     #[test]
     fn describe_counts_posts() {
-        assert_eq!(describe(12, ""), "12 posts");
-        assert_eq!(describe(1, "rust"), "1 post about rust");
-        assert_eq!(describe(0, "cobol"), "Nothing about cobol yet");
+        for (count, tag, words, expected) in [
+            (12, "", "", "12 posts"),
+            (1, "rust", "", "1 post about rust"),
+            (0, "cobol", " ", "No posts about cobol yet"),
+            (2, "", " pin ", "2 posts with “pin”"),
+            (0, "", "cobol", "No posts with “cobol”"),
+        ] {
+            assert_eq!(describe(count, tag, words), expected);
+        }
     }
 }

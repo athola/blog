@@ -691,14 +691,11 @@ pub async fn random_handler(State(state): State<AppState>) -> Response<String> {
         }
     };
 
-    let Some(slug) = row.and_then(|r| r.slug).filter(|slug| !slug.is_empty()) else {
-        return text_response(
-            "No published posts to stumble through",
-            StatusCode::NOT_FOUND,
-        );
-    };
-
-    let target = format!("/post/{slug}");
+    // With nothing published, the archive says so.
+    let target = row
+        .and_then(|r| r.slug)
+        .filter(|slug| !slug.is_empty())
+        .map_or_else(|| "/archive".to_string(), |slug| format!("/post/{slug}"));
     let mut response = text_response(format!("Redirecting to {target}"), StatusCode::FOUND);
     if let Ok(location) = target.parse() {
         response.headers_mut().insert("Location", location);

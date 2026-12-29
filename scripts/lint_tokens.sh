@@ -3,7 +3,7 @@
 #
 # All colors come from the @theme tokens in style/tailwind.css. This guard
 # catches `bg-[#hex]`, `text-[#hex]`, etc. creeping into Rust component code
-# where they should be `bg-paper`, `text-link`, etc.
+# where they should be `bg-page`, `text-link`, etc.
 #
 # The allow-list is empty: every Rust source file under app/src and
 # frontend/src must reference @theme tokens.
@@ -54,7 +54,7 @@ if [[ $EXIT -ne 0 ]]; then
     echo "" >&2
     echo "✗ Found arbitrary color values in component code." >&2
     echo "  Replace bg-[#hex], text-[#hex], etc. with @theme tokens" >&2
-    echo "  (e.g. bg-paper, text-ink, text-link)." >&2
+    echo "  (e.g. bg-page, text-ink, text-link)." >&2
     echo "  Tokens: style/tailwind.css. Rules: docs/design-decisions.md." >&2
     exit 1
 fi

@@ -144,6 +144,17 @@ impl Default for Post {
     }
 }
 
+/// What a list needs to know about a post: everything but its text and author.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SurrealValue)]
+pub struct PostCard {
+    pub title: String,
+    pub summary: String,
+    pub slug: String,
+    pub tags: Vec<String>,
+    pub read_time: usize,
+    pub created_at: Timestamp,
+}
+
 /// Represents a project reference or portfolio item.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SurrealValue)]
 pub struct Reference {
@@ -179,6 +190,9 @@ pub struct Activity {
     pub created_at: Timestamp,
 }
 
+/// Where the site lives.
+pub const SITE_URL: &str = "https://alexthola.com";
+
 /// Start of the record key of activities synced from GitHub.
 pub const GITHUB_ID_PREFIX: &str = "github-";
 /// Start of the record key of activities synced from X.
@@ -205,7 +219,7 @@ impl Activity {
     pub fn announces_post(&self) -> bool {
         self.source
             .as_ref()
-            .is_some_and(|source| source.starts_with("https://alexthola.com/post/"))
+            .is_some_and(|source| source.starts_with(&format!("{SITE_URL}/post/")))
     }
 
     /// The text, without the address that announcements repeat at the end.

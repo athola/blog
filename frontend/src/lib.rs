@@ -12,8 +12,13 @@
 /// component (`app::component`) to hydrate the DOM.
 pub fn hydrate() {
     use app::component;
-    // Initialize console logging for client-side debugging.
-    _ = console_log::init_with_level(log::Level::Debug);
+    // Readers' consoles only get what went wrong.
+    let level = if cfg!(debug_assertions) {
+        log::Level::Debug
+    } else {
+        log::Level::Warn
+    };
+    _ = console_log::init_with_level(level);
     console_error_panic_hook::set_once();
 
     leptos::mount::hydrate_body(component);

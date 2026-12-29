@@ -17,6 +17,7 @@ use leptos_meta::{MetaTags, Title, TitleProps};
 use leptos_router::{
     ParamSegment, SsrMode, StaticSegment,
     components::{FlatRoutes, Route, Router},
+    hooks::use_location,
 };
 #[cfg(feature = "ssr")]
 use std::sync::{Arc, OnceLock};
@@ -24,6 +25,7 @@ use std::sync::{Arc, OnceLock};
 mod about; // About / bio / colophon link
 pub mod api; // API endpoints and types
 mod archive; // Year-grouped chronological archive of posts
+mod catalog; // Looking up posts by topic and by words
 mod colophon; // Colophon: site tech stack, fonts, license
 mod components; // Reusable UI components
 mod contact; // Contact page logic and components
@@ -121,23 +123,31 @@ pub fn shell(options: Arc<LeptosOptions>) -> impl IntoView {
     // Provides context for managing stylesheets, titles, meta tags, etc., throughout the app.
     provide_meta_context();
 
-    // Theme pre-paint script: must run synchronously in <head> BEFORE first
-    // paint to set [data-theme] on <html> without FOUC. Reads localStorage
-    // first (user toggle), falls back to prefers-color-scheme.
-    let theme_prepaint = "(function(){try{var s=localStorage.getItem('alexthola-theme');\
-        var t=s||(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');\
-        document.documentElement.setAttribute('data-theme',t);}catch(e){}})();";
+    // Applies a theme the reader chose, before the first paint. Everyone else
+    // gets the system's, which the stylesheet handles by itself.
+    let theme_prepaint = "try{var t=localStorage.getItem('alexthola-theme');\
+        if(t)document.documentElement.dataset.theme=t}catch(e){}";
 
-    let html_comp = html().lang("en").attr("data-theme", "light").child((
+    let html_comp = html().lang("en").child((
         head().child((
             meta().charset("utf-8"),
             meta()
                 .name("viewport")
                 .content("width=device-width, initial-scale=1"),
-            meta().name("theme-color").content("#14382f"),
-            preload_font("familjen-grotesk"),
-            preload_font("stix-two-text"),
-            // Pre-paint theme attribute setter: runs before stylesheet loads
+            meta()
+                .name("theme-color")
+                .content("#ffc91f")
+                .attr("media", "(prefers-color-scheme: light)"),
+            meta()
+                .name("theme-color")
+                .content("#1d2f8f")
+                .attr("media", "(prefers-color-scheme: dark)"),
+            link()
+                .rel("icon")
+                .r#type("image/svg+xml")
+                .href("/public/favicon.svg"),
+            preload_font("archivo-condensed"),
+            preload_font("atkinson-hyperlegible-next"),
             script().inner_html(theme_prepaint),
             HydrationScripts(HydrationScriptsProps::builder().options(options).build()),
             // Plain links, not `leptos_meta::Stylesheet`, and before `MetaTags`.
@@ -190,7 +200,7 @@ fn escape_title(title: String) -> String {
 fn preload_font(name: &str) -> impl IntoView + use<> {
     link()
         .rel("preload")
-        .href(format!("/fonts/{name}-normal.woff2"))
+        .href(format!("/fonts/{name}.woff2"))
         .attr("as", "font")
         .attr("type", "font/woff2")
         .attr("crossorigin", "anonymous")
@@ -206,26 +216,52 @@ pub fn component() -> impl IntoView {
 
     view! {
         <Router>
-            <a href="#main-content" class="skip-link">"Skip to content"</a>
+            // External, so that the browser follows it and moves the keyboard's place.
+            <a href="#main-content" rel="external" class="skip-link">"Skip to content"</a>
             {header::component()}
-            <main id="main-content">
-                // Pages that load data are sent in order, so that they can be read
-                // without JavaScript.
+            <main id="main-content" class="sheet" tabindex="-1" node_ref=main_element()>
+                // Pages that load data are sent whole, so that they can be read
+                // without JavaScript and can answer with an error status.
                 <FlatRoutes fallback=not_found::component>
-                    <Route path=StaticSegment("") view=home::component ssr=SsrMode::InOrder/>
-                    <Route path=StaticSegment("archive") view=archive::component ssr=SsrMode::InOrder/>
-                    <Route path=StaticSegment("references") view=references::component ssr=SsrMode::InOrder/>
+                    <Route path=StaticSegment("") view=home::component ssr=SsrMode::Async/>
+                    <Route path=StaticSegment("archive") view=archive::component ssr=SsrMode::Async/>
+                    <Route path=StaticSegment("references") view=references::component ssr=SsrMode::Async/>
                     <Route path=StaticSegment("about") view=about::component/>
                     <Route path=StaticSegment("colophon") view=colophon::component/>
                     <Route path=StaticSegment("contact") view=contact::component/>
                     <Route path=(StaticSegment("post"), ParamSegment("slug")) view=post::component ssr=SsrMode::Async/>
                     // /activity redirects here. See server/src/main.rs.
-                    <Route path=StaticSegment("notes") view=notes::component ssr=SsrMode::InOrder/>
+                    <Route path=StaticSegment("notes") view=notes::component ssr=SsrMode::Async/>
                 </FlatRoutes>
             </main>
             {footer::component()}
         </Router>
     }
+}
+
+/// The element that holds the page. It takes the focus after a move to another
+/// page, or the keyboard would be left where the old page was.
+fn main_element() -> NodeRef<leptos::html::Main> {
+    let main: NodeRef<leptos::html::Main> = NodeRef::new();
+    let path = use_location().pathname;
+    Effect::new(move |previous: Option<String>| {
+        let path = path.get();
+        // Typing in the search field changes the page without leaving the field.
+        let searching = || {
+            document()
+                .active_element()
+                .and_then(|active| active.closest(".search").ok().flatten())
+                .is_some()
+        };
+        if previous.is_some_and(|previous| previous != path)
+            && !searching()
+            && let Some(main) = main.get_untracked()
+        {
+            let _ = main.focus();
+        }
+        path
+    });
+    main
 }
 
 #[cfg(test)]

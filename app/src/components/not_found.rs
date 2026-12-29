@@ -2,7 +2,7 @@
 
 use crate::components::figure;
 use leptos::{
-    html::{a, div, h1, p, section},
+    html::{a, div, h1, p},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
@@ -14,22 +14,21 @@ pub fn component() -> impl IntoView {
         response.set_status(http::StatusCode::NOT_FOUND);
     }
 
-    section().class("board page-head").child((
+    div().class("not-found").child((
         Title(
             TitleProps::builder()
                 .text("Page not found | Alex Thola")
                 .build(),
         ),
-        div().class("wrap").child((
-            div().class("text").child((
-                h1().child("There's no page at this address"),
-                p().class("lead").child((
-                    "It may be mistyped, or the post may have been renamed. ",
-                    a().href("/archive").class("link").child("All writing"),
-                    " lists every post.",
-                )),
+        div().class("page-head").child((
+            h1().child("That's not in the catalog"),
+            p().class("lead").child((
+                "There's no page at this address. It may be mistyped, or the post may have been \
+                 renamed. ",
+                a().href("/archive").child("All writing"),
+                " lists every post.",
             )),
-            figure::incomplete(figure::E6),
         )),
+        figure::incomplete(),
     ))
 }

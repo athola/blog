@@ -6,61 +6,79 @@ values live in the `@theme` block of
 
 ## The Idea
 
-The site is called *coxeterelement*. A Coxeter element is the product of every
-mirror in a kaleidoscope. Applied to a root system seen from the right
-direction, it turns the whole picture by one step, so one wedge, repeated, draws
-all of it.
+The site is a parts catalog. A printed catalog has a loud cover so you can find
+it on the shelf, and plain, dense pages so you can find things inside it. This
+site works the same way:
 
-That is the site's one ornament, and everything else stays quiet around it:
+- The yellow cover holds the name, search, and tabs. The white page sits inside.
+- The home page is the catalog itself: departments with a picture for every item,
+  and an index at the side that opens in place.
+- [`/archive`](../app/src/archive.rs) is one long list. Nothing is paged.
 
-- The home page shows E8: 240 points, 6,720 lines, 30 wedges. The wedges fan out
-  from one when the page loads. Nothing else on the site moves by itself.
-- Each post gets a smaller figure (D5 to D8, E6 or E7), chosen by its slug.
-- The 404 page shows E6 with a wedge missing.
+Four sites shaped it. [McMaster-Carr](https://www.mcmaster.com) gave the order of
+things and the yellow book. [RockAuto](https://www.rockauto.com) gave the index
+with a box in front of everything that opens. PostHog gave the buttons that sink
+when pressed, and one thing to play with. A Hacker News
+[thread](https://news.ycombinator.com/item?id=47302553) was a reminder that
+people like pages that load at once and show everything.
 
-[`app/src/components/figure.rs`](../app/src/components/figure.rs) computes them.
-It draws one wedge and repeats it with SVG `<use>`, which keeps E8 under 15 KB.
-Its tests check the number of roots and lines against the known values.
+The name *coxeterelement* gives the pictures. A Coxeter element is the product of
+every mirror in a kaleidoscope. Applied to a root system seen from the right
+direction, it turns the whole picture by one step. Each figure has one marked
+point with its lines. On the home page a button turns E8 by that step, and after
+30 presses the point is back where it started. Each post gets a figure chosen by
+its slug, and the 404 page shows one with a piece missing.
 
-The figures are chalk on a board, so every page opens with a chalkboard band that
-holds the header and title. The board is the same in both themes.
+The figures are files in `public/figures/`.
+[`figure/drawing.rs`](../app/src/components/figure/drawing.rs) draws them, and
+its tests check the number of roots and lines against the known values and fail
+if a file is out of date. To write them again:
+
+```bash
+UPDATE_FIGURES=1 cargo test -p app figure
+```
 
 ## Color
 
 | Token | Light | Dark | Use |
 |-------|-------|------|-----|
-| `board` | `#14382f` | same | The band at the top of every page |
-| `chalk` | `#f0f5ec` | same | Text on the board |
-| `dust` | `#a9c2b4` | same | Secondary text and figure lines on the board |
-| `yellow` | `#f6d155` | same | Points, links and focus on the board |
-| `paper` | `#eef3f0` | `#0c241e` | Page background |
-| `paper-2` | `#dde7e1` | `#14382f` | Quotes, fields, notices, footer |
-| `ink` | `#10261f` | `#e6efe7` | Text |
-| `ink-2` | `#486056` | `#a3bbae` | Dates, summaries, captions |
-| `link` | `#2143b8` | `#a9c1ff` | Links and focus |
-| `code` | `#0f2c25` | `#081914` | Code blocks |
+| `cover` | `#ffc91f` | `#1d2f8f` | Around the page |
+| `cover-2` | `#e3a500` | `#14216a` | Tabs of the other pages |
+| `cover-ink` | `#14171f` | `#ffd94f` | Text on the cover |
+| `page` | `#ffffff` | `#0f1430` | The page |
+| `page-2` | `#eef0f4` | `#1a2145` | Notices, quotes, the turntable |
+| `line` | `#c3c8d2` | `#3b4577` | Frames of pictures, lines between rows |
+| `ink` | `#14171f` | `#edf0fb` | Text |
+| `ink-2` | `#535a68` | `#a9b1d3` | Dates, summaries, captions |
+| `link` | `#1b3fd6` | `#ffd94f` | Links, focus, the marked point |
+| `key` | `#ffc91f` | same | Buttons |
+| `key-edge` | `#14171f` | `#a87a00` | The side of a button |
+| `code` | `#14171f` | same | Code blocks |
 
 Text needs a contrast of at least 4.5:1. Current ratios:
 
 | Text | On | Light | Dark |
 |------|----|-------|------|
-| `chalk` | `board` | 11.5 | 11.5 |
-| `dust` | `board` | 6.7 | 6.7 |
-| `yellow` | `board` | 8.6 | 8.6 |
-| `ink` | `paper` | 14.1 | 13.8 |
-| `ink-2` | `paper` | 6.0 | 7.9 |
-| `link` | `paper` | 7.3 | 9.1 |
-| `ink` | `paper-2` | 12.5 | 10.9 |
-| `ink-2` | `paper-2` | 5.3 | 6.2 |
-| `link` | `paper-2` | 6.4 | 7.1 |
+| `cover-ink` | `cover` | 11.6 | 8.2 |
+| `cover-ink` | `cover-2` | 8.2 | 10.5 |
+| `ink` | `page` | 17.9 | 15.9 |
+| `ink-2` | `page` | 6.9 | 8.5 |
+| `link` | `page` | 7.7 | 13.1 |
+| `ink` | `page-2` | 15.7 | 13.7 |
+| `ink-2` | `page-2` | 6.1 | 7.4 |
+| `link` | `page-2` | 6.7 | 11.3 |
+
+Both values of a color sit in one `light-dark()`. The theme switch only sets
+`color-scheme`, so the site follows the system until someone presses it.
 
 ## Type
 
-- **Familjen Grotesk** for headings and interface text. It has enough character
-  at large sizes to carry a page alone.
-- **STIX Two Text** for reading. It was drawn for scientific publishing and sits
-  well next to the KaTeX formulas in posts.
-- **Spline Sans Mono** for code, and only code.
+- **Archivo**, weight 800 at its narrowest width, for the name and headings. It
+  is loud in little room, like a department heading in a catalog.
+- **Atkinson Hyperlegible Next** for everything else. The Braille Institute drew
+  it so that similar letters are hard to confuse, which suits part names and
+  dense lists.
+- **Atkinson Hyperlegible Mono** for code, and only code.
 
 The fonts are served from `public/fonts/` with their licenses. The security
 policy only allows fonts from this site, so a font from Google Fonts will not
@@ -68,15 +86,20 @@ load, and nothing on the page will say so.
 
 ## Rules
 
-- Everything is left-aligned. Text columns stay under about 75 characters.
-- Separate things with space. No hairline rules between list items, no cards, no
-  rounded corners, no shadows, no gradients.
+- Everything is left-aligned. Long text stays under about 75 characters a line.
+- A thick rule opens a department. A thin one separates rows of a list. Neither
+  is used for anything else.
+- Only things you can press have a hard edge under them. No soft shadows, no
+  gradients, no cards.
+- Nothing moves until someone presses something.
+- Every page must look finished with no posts at all.
+- Every page must work without JavaScript, contact form and search included.
 - Sentence case everywhere. No all-caps labels, middle dots, pipes or arrows.
-- Links are underlined. On the board they are yellow, elsewhere blue.
+- Links are underlined.
 - Dates are written out, as in "April 29, 2026". The API returns ISO timestamps
   and `components/date.rs` formats them.
 - Messages say what happened and what to do next. An empty list and a failed
-  request are different messages.
+  request are different messages, and a failed one answers with status 503.
 - Colors come from tokens. `make lint-tokens` rejects `bg-[#hex]` in components.
 - Links to feeds and `raw.md` need `rel="external"`, or the router treats them as
   pages and shows a 404.
@@ -92,9 +115,11 @@ version of this page.
 
 - **Dual-Mode Editorial Engineer**, the first version on this branch: a display
   serif in italics, burgundy accents, hairline rules and small tracked capitals.
-  It was replaced because it looked like many other generated editorial themes,
-  and nothing in it belonged to this site in particular.
-- **A raster image or canvas for the figure.** SVG stays sharp, takes its colors
-  from the stylesheet, and is there before any script runs.
-- **A dark-only site.** The board works on both grounds, and long posts are easier
-  to read on a light one for many people.
+  It looked like many other generated editorial themes.
+- **The chalkboard**, the second version: a dark green band with chalk figures
+  over a serif text column. It belonged to the name, but it was a picture above
+  an ordinary blog. It did not help anyone find a post.
+- **Drawing the figures in the page.** It worked for one figure. A catalog shows
+  dozens, so they became files that the browser loads once.
+- **Pages of ten posts.** A list of titles is small, and one page can be searched
+  with the browser.

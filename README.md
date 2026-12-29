@@ -46,14 +46,15 @@ Visit `http://127.0.0.1:3007` to see the blog running locally. Run
 - **Real-time data** backed by SurrealDB 3.x with automatic connection
   retry and migrations under `migrations/`.
 - **Markdown with math**: KaTeX rendering for technical posts.
-- **A look of its own**: a chalkboard band with root system figures,
-  computed in Rust and drawn as SVG. See
+- **A look of its own**: a parts catalog in a yellow cover, with root
+  system figures computed in Rust. See
   [`docs/design-decisions.md`](docs/design-decisions.md).
-- **Light and dark themes** with a switch in the header. A script in
-  `<head>` reads `localStorage`, then `prefers-color-scheme`, before the
-  first paint.
-- **Self-hosted fonts**: Familjen Grotesk, STIX Two Text, and Spline
-  Sans Mono, about 120 KB in all.
+- **Search and contact without JavaScript**: both are plain forms that
+  get faster once the client loads.
+- **Light and dark themes** that follow the system until the switch in the
+  header is used.
+- **Self-hosted fonts**: Archivo, Atkinson Hyperlegible Next, and
+  Atkinson Hyperlegible Mono.
 - **WebAssembly frontend** compiled by `cargo-leptos`; the client bundle
   ships as gzipped WASM.
 - **Automated security scanning**: Gitleaks, Semgrep, and TruffleHog
@@ -95,16 +96,16 @@ graph LR
 
 | Path | Purpose |
 |---|---|
-| `/` | Home: featured and recent posts, notes strip, tag filter |
-| `/post/:slug` | Reading page with in-flow TOC, canonical, and JSON-LD |
+| `/` | Catalog: new posts, posts by topic, projects, notes, figures |
+| `/post/:slug` | Reading page with contents list and related posts |
 | `/post/:slug/raw.md` | Raw markdown alternate per post |
-| `/archive` | Year-grouped chronological archive (supports `?tag=`) |
+| `/archive` | All posts by year (supports `?q=` and `?tag=`) |
 | `/notes` | Microblog stream (replaces legacy `/activity`) |
 | `/references` | Projects, their languages, and their latest activity |
 | `/about` | Bio, links, colophon link, JSON-LD Person |
 | `/colophon` | Stack, fonts, source, license |
 | `/contact` | Contact form |
-| `/random` | "Stumble": 302 to a random published post |
+| `/random` | 302 to a random published post |
 | `/feed/feed.xml` | Atom 1.0 |
 | `/feed/rss.xml` | RSS 2.0 |
 | `/sitemap.xml` | XML sitemap |

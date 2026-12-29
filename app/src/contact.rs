@@ -1,30 +1,26 @@
 //! Contact form.
+//!
+//! A plain form that posts to the server function, so it works, and keeps what
+//! was typed, before the app has loaded or without it.
 
 use leptos::{
     ev,
-    html::{a, button, div, form, input, label, p, textarea},
+    form::ActionForm,
+    html::{a, button, div, input, label, p, textarea},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
+use leptos_router::hooks::use_query_map;
 
-use crate::api::{ContactRequest, contact};
+use crate::api::Contact;
 use crate::components::page_head;
 
 /// Renders the /contact route.
 pub fn component() -> impl IntoView {
-    let message = RwSignal::new(ContactRequest::default());
-    let send = Action::new(move |request: &ContactRequest| {
-        let request = request.clone();
-        async move {
-            let sent = contact(request).await.is_ok();
-            if sent {
-                message.set(ContactRequest::default());
-            }
-            sent
-        }
-    });
-    let sending = send.pending();
-    let sent = send.value();
+    let send = ServerAction::<Contact>::new();
+    // The server leads here once the message is on its way.
+    let query = use_query_map();
+    let sent = Memo::new(move |_| query.with(|query| query.get("sent").is_some()));
 
     (
         Title(TitleProps::builder().text("Contact | Alex Thola").build()),
@@ -32,65 +28,84 @@ pub fn component() -> impl IntoView {
             "Contact",
             "Write to me about Rust consulting, technical review, or speaking. I read every message.",
         ),
-        div().class("wrap page").child(
-            form()
-                .class("form")
-                .on(ev::submit, move |event| {
-                    event.prevent_default();
-                    send.dispatch(message.get_untracked());
-                })
-                .child((
-                    div().class("form-pair").child((
-                        field("Name", "name", "text", "name", move |text| {
-                            message.update(|m| m.name = text);
-                        }, move || message.get().name),
-                        field("Email", "email", "email", "email", move |text| {
-                            message.update(|m| m.email = text);
-                        }, move || message.get().email),
-                    )),
-                    field("Subject", "subject", "text", "off", move |text| {
-                        message.update(|m| m.subject = text);
-                    }, move || message.get().subject),
-                    label().class("field ui").child((
-                        "Message",
-                        textarea()
-                            .attr("name", "message")
-                            .attr("rows", "8")
-                            .attr("required", "true")
-                            .prop("value", move || message.get().message)
-                            .on(ev::input, move |event| {
-                                message.update(|m| m.message = event_target_value(&event));
-                            }),
-                    )),
-                    button()
-                        .class("button")
-                        .attr("type", "submit")
-                        .prop("disabled", move || sending.get())
-                        .child(move || {
-                            if sending.get() {
-                                "Sending message"
-                            } else {
-                                "Send message"
-                            }
-                        }),
-                    div().attr("role", "status").child(move || {
-                        let sent = sent.get().filter(|_| !sending.get())?;
-                        Some(p().class("notice").child(if sent {
-                            "Message sent. I'll reply by email.".into_any()
-                        } else {
-                            (
-                                "Your message wasn't sent, and is still in the form. Check the email address and try again, or reach me on ",
-                                a().href("https://www.linkedin.com/in/alexthola")
-                                    .class("link")
-                                    .child("LinkedIn"),
-                                ".",
-                            )
-                                .into_any()
-                        }))
-                    }),
-                )),
-        ),
+        move || {
+            if sent.get() {
+                p().class("notice")
+                    .attr("role", "status")
+                    .child("Message sent. I'll reply by email.")
+                    .into_any()
+            } else {
+                message_form(send).into_any()
+            }
+        },
     )
+}
+
+fn message_form(send: ServerAction<Contact>) -> impl IntoView {
+    let sending = send.pending();
+    let result = send.value();
+    let fields = (
+        div().class("form-pair").child((
+            field("Name", "data[name]", "text", "name", 100),
+            field("Email", "data[email]", "email", "email", 254),
+        )),
+        field("Subject", "data[subject]", "text", "off", 200),
+        label().class("field").child((
+            "Message",
+            textarea()
+                .attr("name", "data[message]")
+                .attr("rows", "8")
+                .attr("maxlength", "5000")
+                .attr("required", true),
+        )),
+        // Only programs fill this in, and the server drops what they send.
+        div().class("trap").attr("aria-hidden", "true").child(
+            input()
+                .attr("name", "data[website]")
+                .attr("tabindex", "-1")
+                .attr("autocomplete", "off"),
+        ),
+        button()
+            .class("key")
+            .attr("type", "submit")
+            // Not `disabled`, which would drop the focus.
+            .attr("aria-disabled", move || sending.get().to_string())
+            .on(ev::click, move |event| {
+                if sending.get_untracked() {
+                    event.prevent_default();
+                }
+            })
+            .child("Send message"),
+        div().attr("role", "status").child(move || {
+            if sending.get() {
+                return Some(p().child("Sending your message").into_any());
+            }
+            let error = result.get()?.err()?;
+            Some(p().class("notice").child(problem(error)).into_any())
+        }),
+    );
+    view! {
+        <ActionForm action=send attr:class="form">
+            {fields}
+        </ActionForm>
+    }
+}
+
+/// What went wrong and what to do about it.
+fn problem(error: ServerFnError) -> impl IntoView {
+    match error {
+        // The server explains which field it can't accept.
+        ServerFnError::Args(reason) => {
+            format!("Your message wasn't sent. {reason} Change that and send it again.").into_any()
+        }
+        _ => (
+            "Your message wasn't sent, and it isn't your fault. Try again in a minute, or reach me on ",
+            a().href("https://www.linkedin.com/in/alexthola")
+                .child("LinkedIn"),
+            ".",
+        )
+            .into_any(),
+    }
 }
 
 fn field(
@@ -98,17 +113,15 @@ fn field(
     name: &'static str,
     kind: &'static str,
     autocomplete: &'static str,
-    on_input: impl Fn(String) + 'static,
-    value: impl Fn() -> String + Send + 'static,
+    longest: usize,
 ) -> impl IntoView {
-    label().class("field ui").child((
+    label().class("field").child((
         text,
         input()
             .attr("name", name)
             .attr("type", kind)
             .attr("autocomplete", autocomplete)
-            .attr("required", "true")
-            .prop("value", value)
-            .on(ev::input, move |event| on_input(event_target_value(&event))),
+            .attr("maxlength", longest)
+            .attr("required", true),
     ))
 }

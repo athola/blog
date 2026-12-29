@@ -21,7 +21,7 @@ use shared_utils::{
     RetryConfig, is_valid_email, is_valid_slug, is_valid_tag, retry_async, sanitize_html,
 };
 
-use crate::types::{Activity, Post, Reference};
+use crate::types::{Activity, Post, PostCard, Reference};
 
 /// Page size of [`select_activities`]. A shorter page is the last one.
 pub const ACTIVITIES_PER_PAGE: usize = 10;
@@ -54,6 +54,9 @@ fn query_error(error: impl std::fmt::Display) -> ServerFnError {
     ServerFnError::new(format!("Query error: {error}"))
 }
 
+/// What [`select_post`] says when there is no such published post.
+pub const POST_NOT_FOUND: &str = "Post not found";
+
 /// Fetches a list of published posts from the database.
 ///
 /// Posts can be filtered by a list of tags. If no tags are provided,
@@ -73,7 +76,7 @@ pub async fn select_posts(
     let db = &*database();
 
     // Use parameterized queries to prevent SQL injection
-    let posts: Vec<Post> = if tags.is_empty() {
+    let mut posts: Vec<Post> = if tags.is_empty() {
         let mut query = query_with_retry("select_posts", || async {
             db.query(
                 "SELECT *, author.* FROM post WHERE is_published = true ORDER BY created_at DESC",
@@ -106,7 +109,26 @@ pub async fn select_posts(
         .map_err(database_error)?;
         query.take(0).map_err(query_error)?
     };
+    for post in &mut posts {
+        post.author.email.clear();
+    }
     Ok(posts)
+}
+
+/// Lists every published post, newest first, without its text or author.
+#[server(prefix = "/api", endpoint = "post_cards", input = GetUrl)]
+pub async fn select_post_cards() -> Result<Vec<PostCard>, ServerFnError> {
+    let db = &*database();
+    let mut query = query_with_retry("select_post_cards", || async {
+        db.query(
+            "SELECT title, summary, slug, tags, read_time, created_at FROM post
+             WHERE is_published = true AND slug != NONE ORDER BY created_at DESC",
+        )
+        .await
+    })
+    .await
+    .map_err(database_error)?;
+    query.take(0).map_err(query_error)
 }
 
 /// Fetches all unique tags from published posts and returns them with their counts.
@@ -148,8 +170,8 @@ pub async fn select_tags() -> Result<BTreeMap<String, usize>, ServerFnError> {
 ///
 /// # Returns
 ///
-/// A `Result` containing a `Post` on success, `ServerFnError::Request` if there
-/// is no such published post, or another `ServerFnError` if a database error occurs.
+/// A `Result` containing a `Post` on success, [`POST_NOT_FOUND`] if there is no
+/// such published post, or another `ServerFnError` if a database error occurs.
 #[server(endpoint = "/post")]
 pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
     use markdown::process_markdown;
@@ -158,7 +180,7 @@ pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
 
     // Validate slug format as secondary defense layer
     if !is_valid_slug(&slug, MAX_SLUG_LEN) {
-        return Err(ServerFnError::Request("Post not found".to_owned()));
+        return Err(ServerFnError::Request(POST_NOT_FOUND.to_owned()));
     }
 
     // Use parameterized query to prevent SQL injection
@@ -176,11 +198,13 @@ pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
     let mut post = match post.first() {
         Some(first_post) => first_post.clone(),
         None => {
-            return Err(ServerFnError::Request("Post not found".to_owned()));
+            return Err(ServerFnError::Request(POST_NOT_FOUND.to_owned()));
         }
     };
 
     post.body = process_markdown(&post.body)?;
+    // Pages embed this answer, and nobody needs the address to read a post.
+    post.author.email.clear();
 
     Ok(post)
 }
@@ -222,6 +246,10 @@ pub async fn increment_views(id: String) -> Result<(), ServerFnError> {
     Ok(())
 }
 
+/// Where the contact form leads once the message is on its way.
+#[cfg(feature = "ssr")]
+const MESSAGE_SENT: &str = "/contact?sent=true";
+
 /// Contact form submission data.
 ///
 /// # Security
@@ -247,7 +275,7 @@ pub struct ContactRequest {
 #[cfg(feature = "ssr")]
 fn validate_contact_email(input: &str) -> Result<String, String> {
     if !is_valid_email(input) {
-        return Err("Invalid email format".to_string());
+        return Err("That email address doesn't look right.".to_string());
     }
     Ok(input.trim().to_lowercase())
 }
@@ -258,10 +286,12 @@ fn validate_contact_email(input: &str) -> Result<String, String> {
 fn sanitize_required_field(value: &str, field: &str, max_len: usize) -> Result<String, String> {
     let sanitized = sanitize_html(value.trim());
     if sanitized.is_empty() {
-        return Err(format!("{field} cannot be empty"));
+        return Err(format!("{field} is empty."));
     }
     if sanitized.len() > max_len {
-        return Err(format!("{field} too long (max {max_len} characters)"));
+        return Err(format!(
+            "{field} is too long. The limit is {max_len} characters."
+        ));
     }
     Ok(sanitized)
 }
@@ -286,8 +316,9 @@ fn sanitize_required_field(value: &str, field: &str, max_len: usize) -> Result<S
 ///
 /// # Returns
 ///
-/// A `Result` indicating success (`()`) or a `ServerFnError` on failure (e.g.,
-/// SMTP configuration issues, email sending failures after retries).
+/// A `Result` indicating success (`()`), `ServerFnError::Args` with a sentence for
+/// the sender if a field is not acceptable, or another `ServerFnError` on failure
+/// (e.g., SMTP configuration issues, email sending failures after retries).
 #[server(endpoint = "/contact")]
 pub async fn contact(data: ContactRequest) -> Result<(), ServerFnError> {
     use lettre::{
@@ -303,18 +334,19 @@ pub async fn contact(data: ContactRequest) -> Result<(), ServerFnError> {
     {
         tracing::warn!("Contact form rejected: honeypot field was filled (likely bot)");
         // Return success to avoid tipping off bots - they think it worked
+        leptos_axum::redirect(MESSAGE_SENT);
         return Ok(());
     }
 
     // Validate and sanitize all user inputs to prevent XSS in email clients
-    let validated_email = validate_contact_email(&data.email).map_err(ServerFnError::new)?;
+    let validated_email = validate_contact_email(&data.email).map_err(<ServerFnError>::Args)?;
 
     let sanitized_name =
-        sanitize_required_field(&data.name, "Name", 100).map_err(ServerFnError::new)?;
+        sanitize_required_field(&data.name, "Name", 100).map_err(<ServerFnError>::Args)?;
     let sanitized_subject =
-        sanitize_required_field(&data.subject, "Subject", 200).map_err(ServerFnError::new)?;
+        sanitize_required_field(&data.subject, "Subject", 200).map_err(<ServerFnError>::Args)?;
     let sanitized_message =
-        sanitize_required_field(&data.message, "Message", 5000).map_err(ServerFnError::new)?;
+        sanitize_required_field(&data.message, "Message", 5000).map_err(<ServerFnError>::Args)?;
 
     let mailer = AsyncSmtpTransport::<Tokio1Executor>::relay(&env::var("SMTP_HOST")?)?
         .credentials(Credentials::new(
@@ -345,6 +377,7 @@ pub async fn contact(data: ContactRequest) -> Result<(), ServerFnError> {
     {
         Ok(response) => {
             tracing::info!("Email sent successfully: {response:?}");
+            leptos_axum::redirect(MESSAGE_SENT);
             Ok(())
         }
         Err(email_err) => {

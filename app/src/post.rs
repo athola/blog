@@ -1,26 +1,35 @@
 //! A single post.
 
 use leptos::{
-    html::{a, article, div, h1, img, p, script, section},
+    html::{a, article, div, h1, h2, img, li, p, script, section, ul},
     prelude::*,
 };
-use leptos_meta::{Link, LinkProps, Title, TitleProps};
+use leptos_meta::{Link, LinkProps, Meta, MetaProps, Title, TitleProps};
 use leptos_router::hooks::use_params_map;
+use serde_json::json;
 
 use crate::{
-    api::{increment_views, select_post},
+    api::{POST_NOT_FOUND, increment_views, select_post, select_post_cards},
     components::{
         date, figure, load_failed, not_found, page_head,
         toc::{self, TocHeading},
+        topic_href, topic_links, when_loaded,
     },
-    types::Post,
+    types::{Post, PostCard, SITE_URL},
 };
+
+/// Other posts on the same topic listed below a post.
+const RELATED_POSTS: usize = 4;
 
 /// Renders the /post/:slug route.
 pub fn component() -> impl IntoView {
     let params = use_params_map();
     let slug = Memo::new(move |_| params.with(|params| params.get("slug").unwrap_or_default()));
     let post = Resource::new_blocking(move || slug.get(), select_post);
+    let others = Resource::new_blocking(
+        || (),
+        |()| async { select_post_cards().await.unwrap_or_default() },
+    );
 
     let _increment_view = Action::new(move |id: &String| {
         let id = id.clone();
@@ -35,28 +44,33 @@ pub fn component() -> impl IntoView {
         }
     });
 
-    Suspense(
-        SuspenseProps::builder()
-            .fallback(page_head::loading)
-            .children(TypedChildren::to_children(move || {
-                move || {
-                    post.get().map(|post| match post {
-                        Ok(post) => page(post).into_any(),
-                        Err(ServerFnError::Request(_)) => not_found::component().into_any(),
-                        Err(_) => (
-                            page_head::component("Something went wrong", ""),
-                            div().class("wrap page").child(load_failed("This post")),
-                        )
-                            .into_any(),
-                    })
-                }
-            }))
-            .build(),
-    )
+    when_loaded(move || {
+        let (post, others) = (post.get()?, others.get()?);
+        Some(match post {
+            Ok(post) => page(post, others).into_any(),
+            Err(ServerFnError::Request(message)) if message == POST_NOT_FOUND => {
+                not_found::component().into_any()
+            }
+            // Including when the network is down.
+            Err(_) => (
+                Title(
+                    TitleProps::builder()
+                        .text("Post not loaded | Alex Thola")
+                        .build(),
+                ),
+                div()
+                    .class("page-head")
+                    .child(h1().child("Something went wrong")),
+                load_failed("This post"),
+            )
+                .into_any(),
+        })
+    })
 }
 
-fn page(post: Post) -> impl IntoView {
+fn page(post: Post, others: Vec<PostCard>) -> impl IntoView {
     let slug = post.slug.clone().unwrap_or_default();
+    let address = format!("{SITE_URL}/post/{slug}");
     let headings = extract_h2_headings(&post.body);
     let jsonld = build_article_jsonld(&post, &slug);
     let read_time = match post.read_time {
@@ -64,18 +78,17 @@ fn page(post: Post) -> impl IntoView {
         1 => ", 1 minute to read".to_string(),
         minutes => format!(", {minutes} minutes to read"),
     };
-    let topics = post
-        .tags
-        .iter()
-        .map(|tag| {
-            a().href(format!("/archive?tag={tag}"))
-                .class("link")
-                .child(tag.clone())
-        })
-        .collect::<Vec<_>>();
+    let property = |name: &'static str, content: String| {
+        Meta(MetaProps::builder().property(name).content(content).build())
+    };
 
     article().child((
         Title(TitleProps::builder().text(post.title.clone()).build()),
+        page_head::description(post.summary.clone()),
+        property("og:type", "article".to_string()),
+        property("og:title", post.title.clone()),
+        property("og:description", post.summary),
+        property("og:url", address.clone()),
         // Lets agents and feed readers find the source.
         Link(
             LinkProps::builder()
@@ -84,55 +97,76 @@ fn page(post: Post) -> impl IntoView {
                 .href(format!("/post/{slug}/raw.md"))
                 .build(),
         ),
-        Link(
-            LinkProps::builder()
-                .rel("canonical")
-                .href(format!("https://alexthola.com/post/{slug}"))
-                .build(),
-        ),
+        Link(LinkProps::builder().rel("canonical").href(address).build()),
         script()
             .attr("type", "application/ld+json")
             .inner_html(jsonld),
-        section()
-            .class("board page-head")
-            .child(div().class("wrap").child((
-                div().class("text").child((
-                    h1().child(post.title.clone()),
-                    p().class("ui soft meta").child((
-                        format!("{}, ", post.author.name),
-                        date::component(&post.created_at, true),
-                        read_time,
-                    )),
-                    div().class("topics ui mt-2").child(topics),
-                )),
-                figure::component(figure::for_slug(&slug)),
-            ))),
-        div().class("wrap page post-columns").child((
+        div().class("post-head").child((
             div().child((
-                post.header_image
-                    .map(|image| img().alt("").class("w-full h-auto mb-10").src(image)),
-                div().class("prose").inner_html(post.body),
-                div().class("post-foot ui").child((
-                    p().child((
-                        "Questions or corrections? ",
-                        a().href("/contact")
-                            .class("link")
-                            .child("Send me a message"),
-                        ".",
-                    )),
-                    p().child((
-                        "This post is also available as ",
-                        a().href(format!("/post/{slug}/raw.md"))
-                            .rel("external")
-                            .class("link")
-                            .child("plain Markdown"),
-                        ".",
+                h1().child(post.title.clone()),
+                p().class("soft").child((
+                    format!("{}, ", post.author.name),
+                    date::component(&post.created_at, true),
+                    read_time,
+                    ". ",
+                    (!post.tags.is_empty()).then(|| ("Filed under ", topic_links(&post.tags), ".")),
+                )),
+            )),
+            figure::plate(&slug),
+        )),
+        div()
+            .class(if toc::is_needed(&headings) {
+                "columns"
+            } else {
+                ""
+            })
+            .child((
+                toc::component(headings),
+                div().child((
+                    post.header_image
+                        .map(|image| img().alt("").class("header-image").src(image)),
+                    div().class("prose").inner_html(post.body),
+                    div().class("post-foot").child((
+                        related(&post.tags, &slug, others),
+                        p().child((
+                            "Questions or corrections? ",
+                            a().href("/contact").child("Send me a message"),
+                            ". This post is also available as ",
+                            a().href(format!("/post/{slug}/raw.md"))
+                                .rel("external")
+                                .child("plain Markdown"),
+                            ".",
+                        )),
                     )),
                 )),
             )),
-            toc::component(headings),
-        )),
     ))
+}
+
+/// The newest other posts on the first of `tags` that has any.
+fn related(tags: &[String], slug: &str, others: Vec<PostCard>) -> Option<impl IntoView + use<>> {
+    let (tag, posts) = tags.iter().find_map(|tag| {
+        let posts: Vec<_> = others
+            .iter()
+            .filter(|post| post.slug != slug && post.tags.contains(tag))
+            .take(RELATED_POSTS)
+            .cloned()
+            .collect();
+        (!posts.is_empty()).then_some((tag, posts))
+    })?;
+    Some(
+        section().child((
+            h2().child(("More about ", a().href(topic_href(tag)).child(tag.clone()))),
+            ul().child(
+                posts
+                    .into_iter()
+                    .map(|post| {
+                        li().child(a().href(format!("/post/{}", post.slug)).child(post.title))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        )),
+    )
 }
 
 /// Finds the `<h2 id="anchor">Text</h2>` elements that the `markdown` crate writes.
@@ -176,7 +210,8 @@ fn extract_h2_headings(html: &str) -> Vec<TocHeading> {
     headings
 }
 
-/// Crude tag stripper for headings (handles `<em>foo</em>` and similar).
+/// The text of a heading: without tags, and with the characters that the
+/// `markdown` crate escapes put back.
 fn strip_html_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_tag = false;
@@ -188,44 +223,49 @@ fn strip_html_tags(s: &str) -> String {
             _ => {}
         }
     }
-    out.trim().to_string()
+    // The ampersand comes last, or "&amp;lt;" would turn into "<".
+    [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&amp;", "&"),
+    ]
+    .into_iter()
+    .fold(out.trim().to_string(), |text, (entity, character)| {
+        text.replace(entity, character)
+    })
 }
 
 /// Builds Schema.org Article JSON-LD for a post page.
 fn build_article_jsonld(post: &Post, slug: &str) -> String {
-    let post_url = format!("https://alexthola.com/post/{}", slug);
-    let image = post
-        .header_image
-        .clone()
-        .unwrap_or_else(|| "https://alexthola.com/public/rust_color.webp".to_string());
-    format!(
-        r#"{{"@context":"https://schema.org","@type":"Article","headline":"{}","description":"{}","image":"{}","datePublished":"{}","dateModified":"{}","author":{{"@type":"Person","name":"{}","url":"https://alexthola.com/about"}},"publisher":{{"@type":"Person","name":"Alex Thola"}},"mainEntityOfPage":{{"@type":"WebPage","@id":"{}"}}}}"#,
-        json_escape(&post.title),
-        json_escape(&post.summary),
-        json_escape(&image),
-        json_escape(&post.created_at),
-        json_escape(&post.updated_at),
-        json_escape(&post.author.name),
-        post_url,
-    )
-}
-
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
+    let mut article = json!({
+        "@context": "https://schema.org",
+        "@type": "Article",
+        "headline": post.title,
+        "description": post.summary,
+        "datePublished": post.created_at,
+        "dateModified": post.updated_at,
+        "author": {
+            "@type": "Person",
+            "name": post.author.name,
+            "url": format!("{SITE_URL}/about"),
+        },
+        "publisher": { "@type": "Person", "name": "Alex Thola" },
+        "mainEntityOfPage": {
+            "@type": "WebPage",
+            "@id": format!("{SITE_URL}/post/{slug}"),
+        },
+    });
+    if let Some(image) = &post.header_image {
+        let image = if image.starts_with('/') {
+            format!("{SITE_URL}{image}")
+        } else {
+            image.clone()
+        };
+        article["image"] = image.into();
     }
-    out
+    // "</script>" in a title would end the element this is written into.
+    article.to_string().replace('<', "\\u003c")
 }
 
 #[cfg(test)]
@@ -268,11 +308,28 @@ mod tests {
     }
 
     #[test]
-    fn test_json_escape_basic() {
-        assert_eq!(json_escape("plain"), "plain");
-        assert_eq!(json_escape(r#"with "quotes""#), r#"with \"quotes\""#);
-        assert_eq!(json_escape("back\\slash"), "back\\\\slash");
-        assert_eq!(json_escape("with\nnewline"), "with\\nnewline");
+    fn headings_show_characters_not_entities() {
+        let html =
+            r#"<h2 id="a">Q&amp;A for <code>Vec&lt;T&gt;</code></h2><h2 id="b">&amp;lt;</h2>"#;
+        let headings = extract_h2_headings(html);
+        assert_eq!(headings[0].text, "Q&A for Vec<T>");
+        assert_eq!(headings[1].text, "&lt;");
+    }
+
+    #[test]
+    fn jsonld_cannot_end_its_script_and_has_absolute_images() {
+        let mut post = Post {
+            title: r#"</script> "quoted" \"#.to_string(),
+            ..Post::default()
+        };
+        let json = build_article_jsonld(&post, "x");
+        assert!(!json.contains('<'), "{json}");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["headline"], *post.title);
+        assert!(parsed.get("image").is_none());
+
+        post.header_image = Some("/public/a.png".to_string());
+        assert!(build_article_jsonld(&post, "x").contains("https://alexthola.com/public/a.png"));
     }
 
     #[test]

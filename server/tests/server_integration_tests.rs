@@ -276,6 +276,17 @@ async fn serves_pages_and_redirects_without_posts() {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert!(missing.text().await.unwrap().contains("<html"));
 
+    for (from, to) in [
+        ("/archive/?tag=c%2B%2B", "/archive?tag=c%2B%2B"),
+        ("/post/x/", "/post/x"),
+    ] {
+        let moved = server.get(from).await;
+        assert_eq!(moved.status(), StatusCode::PERMANENT_REDIRECT, "{from}");
+        assert_eq!(header(&moved, "location"), to);
+    }
+    let elsewhere = server.get("//example.com/").await;
+    assert_eq!(elsewhere.status(), StatusCode::NOT_FOUND);
+
     let moved = server.get("/activity").await;
     assert_eq!(moved.status(), StatusCode::PERMANENT_REDIRECT);
     assert_eq!(header(&moved, "location"), "/notes");
@@ -290,7 +301,9 @@ async fn serves_pages_and_redirects_without_posts() {
         assert_eq!(header(&response, "location"), to);
     }
 
-    assert_eq!(server.get("/random").await.status(), StatusCode::NOT_FOUND);
+    let random = server.get("/random").await;
+    assert_eq!(random.status(), StatusCode::FOUND);
+    assert_eq!(header(&random, "location"), "/archive");
     assert_eq!(
         server.get("/post/nope/raw.md").await.status(),
         StatusCode::NOT_FOUND
@@ -314,17 +327,22 @@ async fn serves_published_posts_in_pages_and_feeds() {
         )
         .await;
 
-    let home = server.page("/").await;
-    assert!(
-        home.contains("/post/tom-jerry"),
-        "home should list the post"
-    );
-    assert!(!home.contains("Secret Draft"), "home must not list drafts");
+    for path in ["/", "/archive"] {
+        let page = server.page(path).await;
+        assert!(page.contains("/post/tom-jerry"), "{path} lists the post");
+        assert!(
+            !page.contains("Secret Draft"),
+            "{path} must not list drafts"
+        );
+        assert!(!page.contains("bold"), "{path} must not carry whole posts");
+        assert!(!page.contains("ada@"), "{path} must not carry addresses");
+    }
     let post = server.page("/post/tom-jerry").await;
     assert!(
         post.contains("<strong>bold</strong>"),
         "Markdown is rendered"
     );
+    assert!(!post.contains("ada@"), "a post must not carry addresses");
 
     for (path, content_type, expected) in [
         ("/rss.xml", "application/rss+xml", "<rss"),
@@ -385,7 +403,10 @@ async fn drafts_are_not_public() {
         topic.contains(r#"href="/post/live-post""#),
         "the topic lists its post"
     );
-    assert!(!topic.contains("Other Topic"), "and no other topic's");
+    assert!(
+        !topic.contains(r#"href="/post/other-topic""#),
+        "and no other topic's"
+    );
     assert!(!topic.contains("Secret Draft"), "the topic hides drafts");
     assert!(topic.contains("rust (1)"), "drafts are not counted");
     assert!(!topic.contains("unannounced"), "no topics from drafts");
@@ -408,6 +429,67 @@ async fn text_from_the_address_cannot_leave_the_title() {
         .await;
     assert_eq!(page.matches("</title>").count(), 1, "one title: {page}");
     assert!(page.contains("<title>Writing about &lt;/title>&lt;b>Q&amp;A&lt;/b> |"));
+}
+
+/// Browsers without JavaScript search and write through plain forms.
+#[tokio::test]
+async fn forms_work_without_javascript() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    server
+        .sql(
+            "CREATE author:ada SET name = 'Ada', email = 'ada@example.com';
+             CREATE post:a SET title = 'Tracing a request', summary = 'A summary',
+                 body = 'Shown', tags = ['rust'], author = author:ada, is_published = true;
+             CREATE post:b SET title = 'Quorum reads', summary = 'A summary',
+                 body = 'Shown', tags = ['rust'], author = author:ada, is_published = true;"
+                .to_string(),
+        )
+        .await;
+    let found = server.page("/archive?q=TRACING").await;
+    assert!(found.contains(r#"href="/post/tracing-a-request""#));
+    assert!(!found.contains(r#"href="/post/quorum-reads""#));
+
+    // A filled honeypot is answered like a sent message, and nothing is sent.
+    let response = server
+        .client
+        .post(format!("{}/api/contact", server.url))
+        .header("Accept", "text/html")
+        .form(&[
+            ("data[name]", "Bot"),
+            ("data[email]", "bot@example.com"),
+            ("data[subject]", "Hi"),
+            ("data[message]", "Hi"),
+            ("data[website]", "https://example.com"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(header(&response, "location"), "/contact?sent=true");
+    let sent = server.page("/contact?sent=true").await;
+    assert!(sent.contains("Message sent."));
+}
+
+/// One page loads dozens of files, and a few pages must not lock a reader out.
+#[tokio::test]
+async fn files_do_not_count_against_the_rate_limit() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    for _ in 0..101 {
+        let figure = server.get("/public/figures/a3.svg").await;
+        assert_ne!(figure.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(server.get("/colophon").await.status(), StatusCode::OK);
+
+    for _ in 0..101 {
+        server.get("/health").await;
+        server.get("/random").await;
+    }
+    let page = server.get("/colophon").await;
+    assert_eq!(page.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 /// `leptos_meta` removes a stylesheet it manages when a page that opened with

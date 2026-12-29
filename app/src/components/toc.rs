@@ -17,19 +17,32 @@ pub struct TocHeading {
 /// Shorter posts do without.
 const MIN_HEADINGS: usize = 3;
 
+/// Whether a post has enough sections for a table of contents.
+pub fn is_needed(headings: &[TocHeading]) -> bool {
+    headings.len() >= MIN_HEADINGS
+}
+
 /// Renders the contents, or nothing for a post with few sections.
 pub fn component(headings: Vec<TocHeading>) -> impl IntoView {
-    (headings.len() >= MIN_HEADINGS).then(|| {
-        nav().class("toc ui").attr("aria-labelledby", "toc").child((
-            h2().attr("id", "toc").child("On this page"),
-            ol().class("soft").child(
-                headings
-                    .into_iter()
-                    .map(|heading| {
-                        li().child(a().href(format!("#{}", heading.anchor)).child(heading.text))
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-        ))
+    is_needed(&headings).then(|| {
+        nav()
+            .class("rail toc")
+            .attr("aria-labelledby", "toc")
+            .child((
+                h2().attr("id", "toc").child("On this page"),
+                ol().child(
+                    headings
+                        .into_iter()
+                        .map(|heading| {
+                            // Left to the browser, which moves the keyboard's place too.
+                            li().child(
+                                a().href(format!("#{}", heading.anchor))
+                                    .attr("rel", "external")
+                                    .child(heading.text),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+            ))
     })
 }

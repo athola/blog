@@ -38,7 +38,7 @@ Returns the Markdown source of a published post.
 
 ### `GET /random`
 
-Redirects to a random published post.
+Redirects to a random published post, or to `/archive` when there is none.
 
 ## API (server functions)
 
@@ -63,6 +63,15 @@ curl -sS -X POST \
   --data-urlencode 'tags=rust' \
   --data-urlencode 'tags=web-dev' \
   https://<your-domain>/api/posts
+```
+
+### `GET /api/post_cards`
+
+Fetch every published post, newest first, without its text. The home page and the
+archive use this.
+
+```bash
+curl -sS https://<your-domain>/api/post_cards
 ```
 
 ### `POST /api/tags`
@@ -111,15 +120,17 @@ curl -sS -X POST https://<your-domain>/api/references
 
 Send a contact message (requires SMTP env vars on the server).
 
-- Inputs: `name`, `email`, `subject`, `message`
+- Inputs: `data[name]`, `data[email]`, `data[subject]`, `data[message]`
+- An unacceptable field is answered with an error that names it.
+- A browser that asks for `text/html` is redirected to `/contact?sent=true`.
 
 ```bash
 curl -sS -X POST \
   -H 'content-type: application/x-www-form-urlencoded' \
-  --data-urlencode 'name=Jane Doe' \
-  --data-urlencode 'email=jane@example.com' \
-  --data-urlencode 'subject=Hello' \
-  --data-urlencode 'message=Hi there!' \
+  --data-urlencode 'data[name]=Jane Doe' \
+  --data-urlencode 'data[email]=jane@example.com' \
+  --data-urlencode 'data[subject]=Hello' \
+  --data-urlencode 'data[message]=Hi there!' \
   https://<your-domain>/api/contact
 ```
 

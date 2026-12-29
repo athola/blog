@@ -24,7 +24,7 @@ pub fn component() -> impl IntoView {
             "Staff software engineer and Rust consultant. I design systems for performance and \
              reliability, and write about it here.",
         ),
-        div().class("wrap page about-columns").child((
+        div().class("about").child((
             img()
                 .src(AVATAR_URL)
                 .alt("Portrait of Alex Thola")

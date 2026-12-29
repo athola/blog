@@ -6,7 +6,7 @@ use leptos::{html::time, prelude::*};
 /// Renders a date, with or without its year.
 pub fn component(timestamp: &Timestamp, with_year: bool) -> impl IntoView + use<> {
     time()
-        .class("ui soft")
+        .class("soft")
         .attr("datetime", timestamp.date().to_string())
         .child(format(timestamp, with_year))
 }

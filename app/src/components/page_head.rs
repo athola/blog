@@ -1,28 +1,26 @@
-//! The board band that opens every page.
+//! The heading that opens a page.
 
 use leptos::{
-    html::{div, h1, p, section},
+    html::{div, h1, p},
     prelude::*,
 };
+use leptos_meta::{Meta, MetaProps};
 
-/// A title with an optional line of introduction.
-pub fn component(title: impl Into<String>, lead: impl Into<String>) -> impl IntoView {
-    let lead = lead.into();
-    section()
-        .class("board page-head")
-        .child(div().class("wrap").child((
-            h1().child(title.into()),
-            (!lead.is_empty()).then(|| p().class("lead").child(lead)),
-        )))
+/// A title with a line of introduction, which search engines get as well.
+pub fn component(title: &'static str, lead: &'static str) -> impl IntoView {
+    div().class("page-head").child((
+        description(lead),
+        h1().child(title),
+        p().class("lead").child(lead),
+    ))
 }
 
-/// Holds the band's place while a page loads.
-pub fn loading() -> impl IntoView {
-    section().class("board page-head").child(
-        div().class("wrap").child(
-            p().class("lead soft")
-                .attr("role", "status")
-                .child("Loading"),
-        ),
+/// Describes the page to search engines.
+pub fn description(text: impl Into<String>) -> impl IntoView {
+    Meta(
+        MetaProps::builder()
+            .name("description")
+            .content(text.into())
+            .build(),
     )
 }

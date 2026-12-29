@@ -1,13 +1,14 @@
-//! This module provides an Axum middleware for handling "www" to non-"www"
-//! URL redirects.
+//! This module provides Axum middlewares that redirect "www" to non-"www" URLs,
+//! and addresses with a slash at the end to those without.
 //!
 //! It ensures that requests to `www.yourdomain.com` are permanently redirected
 //! to `yourdomain.com`, improving SEO and providing a consistent user experience.
 
 use axum::{
     body::Body,
-    http::{Request, Response, StatusCode},
+    http::{Request, Response, StatusCode, Uri},
     middleware::Next,
+    response::{IntoResponse as _, Redirect},
 };
 
 /// An Axum middleware that redirects "www" subdomains to their non-"www" counterparts.
@@ -46,4 +47,49 @@ pub async fn redirect_www(req: Request<Body>, next: Next) -> Result<Response<Bod
     }
     // If no "www." prefix or no path/query, proceed to the next middleware.
     Ok(next.run(req).await)
+}
+
+/// Sends an address nothing answers, such as `/archive/`, to the one without
+/// the slash at the end.
+pub async fn redirect_trailing_slash(req: Request<Body>, next: Next) -> Response<Body> {
+    match without_trailing_slash(req.uri()) {
+        Some(address) => Redirect::permanent(&address).into_response(),
+        None => next.run(req).await,
+    }
+}
+
+fn without_trailing_slash(uri: &Uri) -> Option<String> {
+    let path = uri.path().strip_suffix('/')?.trim_end_matches('/');
+    // Browsers take these for the address of another site.
+    if path.is_empty() || path.starts_with("//") || path.starts_with("/\\") {
+        return None;
+    }
+    Some(match uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_addresses_on_this_site_lose_their_slash() {
+        let redirect = |address: &str| {
+            Uri::builder()
+                .path_and_query(address)
+                .build()
+                .ok()
+                .and_then(|uri| without_trailing_slash(&uri))
+        };
+        assert_eq!(redirect("/archive/").as_deref(), Some("/archive"));
+        assert_eq!(
+            redirect("/archive//?q=a/").as_deref(),
+            Some("/archive?q=a/")
+        );
+        for address in ["/", "//", "/archive", "//example.com/", "/\\example.com/"] {
+            assert_eq!(redirect(address), None, "{address}");
+        }
+    }
 }

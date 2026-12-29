@@ -7,8 +7,9 @@ This document outlines planned features and technical improvements for the blog 
 The rationale and usage rules are in
 [`docs/design-decisions.md`](./docs/design-decisions.md).
 
-- Every page redesigned around a chalkboard band and root system figures, with
-  self-hosted fonts, light and dark themes, and a switch between them.
+- Every page redesigned as a parts catalog with root system figures, self-hosted
+  fonts, light and dark themes, and a switch between them.
+- Search over titles, summaries and topics from the header.
 - New routes: `/archive`, `/about`, `/colophon`, and `/notes` (formerly
   `/activity`, which redirects).
 - GitHub and X activity synced into `/notes` and `/references`.
@@ -21,8 +22,7 @@ The rationale and usage rules are in
 
 This quarter improves the core reading experience.
 
--   **Post Search**: Implement a fast, server-side search feature. This will allow readers to find posts by keyword without relying on a third-party search provider. The initial implementation will likely use a simple full-text search index within SurrealDB.
--   **Related Articles**: Display a list of related posts at the end of each article to encourage further reading. The relationship will be determined by shared tags or content similarity.
+-   **Full-text search**: The search in the header covers titles, summaries and topics. Searching the text of posts needs an index in SurrealDB.
 
 ## Q2 2026: Community Features
 

@@ -14,6 +14,7 @@ use app::{component, db::within_deadline, shell, types::AppState};
 use axum::{
     Router,
     body::Body,
+    handler::Handler as _,
     http::{HeaderValue, Request, StatusCode, header},
     middleware::map_response,
     response::{Json, Redirect, Response},
@@ -24,7 +25,7 @@ use leptos::logging;
 use leptos::prelude::*;
 use leptos_axum::{LeptosRoutes as _, generate_route_list};
 use leptos_config::get_configuration;
-use redirect::redirect_www;
+use redirect::{redirect_trailing_slash, redirect_www};
 use security::{
     RateLimiter, SecurityConfig, security_headers_with_config, validate_production_env,
     validate_smtp_config,
@@ -70,8 +71,7 @@ fn moved_endpoints() -> Router<AppState> {
         })
 }
 
-/// Lets browsers keep a font, so that only the first page load counts it
-/// against the visitor's rate limit.
+/// Lets browsers keep a font. Its file never changes under the same name.
 async fn cache_for_a_month(mut response: Response) -> Response {
     if !response.status().is_client_error() {
         response.headers_mut().insert(
@@ -357,9 +357,12 @@ async fn main() {
                         NotForContentType::new("application/rss+xml").and(SizeAbove::new(1024)),
                     ))
                     // Fallback handler for unmatched routes and error pages.
-                    .fallback(leptos_axum::file_and_error_handler::<AppState, _>(
-                        move |options| shell(Arc::new(options)),
-                    ))
+                    .fallback(
+                        leptos_axum::file_and_error_handler::<AppState, _>(move |options| {
+                            shell(Arc::new(options))
+                        })
+                        .layer(axum::middleware::from_fn(redirect_trailing_slash)),
+                    )
                     // Set the application state for Axum.
                     .with_state(app_state);
 

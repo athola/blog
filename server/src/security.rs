@@ -250,6 +250,10 @@ impl RateLimiter {
         }
     }
 
+    /// Where files are served from. They are cheap to send, and one page needs
+    /// dozens of them, so they don't count.
+    const FILES: [&str; 3] = ["/pkg/", "/public/", "/fonts/"];
+
     /// Maximum number of tracked IP entries before eviction.
     const MAX_TRACKED_IPS: usize = 10_000;
 
@@ -306,6 +310,11 @@ impl RateLimiter {
         req: Request<Body>,
         next: Next,
     ) -> Result<Response<Body>, StatusCode> {
+        let path = req.uri().path();
+        if Self::FILES.iter().any(|folder| path.starts_with(folder)) {
+            return Ok(next.run(req).await);
+        }
+
         let peer_ip = req
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
