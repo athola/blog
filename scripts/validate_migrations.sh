@@ -21,6 +21,10 @@ if [ -f "$LOCAL_SURREAL" ]; then
 elif command -v surreal >/dev/null 2>&1; then
     SURREAL_CMD="surreal"
 else
+    if [ -n "${CI:-}" ]; then
+        echo -e "${RED}Error: SurrealDB CLI not found${NC}" >&2
+        exit 1
+    fi
     echo -e "${YELLOW}Warning: SurrealDB CLI not found${NC}"
     echo "Install it with: make install-surrealdb"
     echo "Skipping migration validation..."

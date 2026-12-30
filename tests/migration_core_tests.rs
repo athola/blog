@@ -3,7 +3,8 @@
 #![allow(clippy::result_large_err)]
 
 use surrealdb::engine::local::{Db, Mem};
-use surrealdb::types::SurrealValue;
+use surrealdb::opt::auth::Record;
+use surrealdb::types::{Object, SurrealValue, Value};
 use surrealdb::{IndexedResults, Surreal};
 
 #[derive(Debug, PartialEq, SurrealValue)]
@@ -168,6 +169,12 @@ mod migration_core_tests {
             ),
             ("comment email is malformed", comment("hi", "nope")),
             (
+                "a project's language has no percentage",
+                "CREATE reference SET title = 'T', description = 'D', url = 'U', tags = [], \
+                 tech_stack = ['Rust', 'C'], teck_stack_percentage = [100]"
+                    .to_string(),
+            ),
+            (
                 "comment is too long",
                 comment(&"x".repeat(2001), "bob@example.com"),
             ),
@@ -222,8 +229,180 @@ mod migration_core_tests {
         let count = "SELECT VALUE comment_count FROM post:p";
         assert_eq!(int(&db, count).await, Some(2));
 
+        run(&db, "UPDATE comment:pending SET is_approved = true").await;
+        assert_eq!(int(&db, count).await, Some(3));
+        run(&db, "UPDATE comment:pending SET is_approved = false").await;
+        assert_eq!(int(&db, count).await, Some(2));
+
         run(&db, "DELETE comment:one").await;
         assert_eq!(int(&db, count).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn readers_do_not_see_the_addresses_of_commenters() {
+        let db = migrated_db().await;
+        run(&db, create_post("p", "Post", "")).await;
+        run(
+            &db,
+            "CREATE comment SET content = 'c', author_name = 'Bob', post_id = post:p,
+                 author_email = 'bob@example.com', is_approved = true;
+             DEFINE TABLE reader;
+             DEFINE ACCESS reader ON DATABASE TYPE RECORD SIGNUP (CREATE reader)",
+        )
+        .await;
+        db.signup(Record {
+            namespace: "test".to_string(),
+            database: "test".to_string(),
+            access: "reader".to_string(),
+            params: Value::Object(Object::new()),
+        })
+        .await
+        .expect("reader account");
+        assert_eq!(
+            string(&db, "SELECT VALUE author_name FROM comment").await,
+            Some("Bob".to_string())
+        );
+        assert_eq!(
+            string(&db, "SELECT VALUE author_email FROM comment").await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn only_edits_to_what_readers_see_change_the_update_date() {
+        let db = migrated_db().await;
+        let long_ago = "2020-01-01T00:00:00Z";
+        run(
+            &db,
+            create_post("p", "Post", &format!(", updated_at = d'{long_ago}'")),
+        )
+        .await;
+        let changed =
+            format!("SELECT VALUE IF updated_at != d'{long_ago}' {{ 1 }} ELSE {{ 0 }} FROM post:p");
+        let reset = format!("UPDATE post:p SET updated_at = d'{long_ago}'");
+
+        assert_eq!(int(&db, &changed).await, Some(0), "after creating");
+        // Applying migrations again happens on every deployment.
+        for migration in migrations() {
+            run(&db, migration).await;
+        }
+        assert_eq!(int(&db, &changed).await, Some(0), "after migrating");
+
+        for (assignment, expected) in [
+            ("total_views += 1", 0),
+            ("comment_count = 4", 0),
+            ("is_published = true", 0),
+            ("title = 'Other'", 1),
+            ("summary = 'Other'", 1),
+            ("body = 'Other'", 1),
+            ("tags = ['other']", 1),
+        ] {
+            run(&db, format!("UPDATE post:p SET {assignment}")).await;
+            assert_eq!(int(&db, &changed).await, Some(expected), "{assignment}");
+            run(&db, reset.clone()).await;
+            assert_eq!(int(&db, &changed).await, Some(0), "a date set by hand");
+        }
+    }
+
+    #[tokio::test]
+    async fn migrating_an_old_database_keeps_update_dates() {
+        let db = empty_db().await;
+        // What the first release defined.
+        run(
+            &db,
+            "DEFINE TABLE author SCHEMALESS; DEFINE TABLE post SCHEMALESS;
+             CREATE author:ada SET name = 'Ada', email = 'ada@example.com';
+             CREATE post:old SET title = 'Old', summary = 'S', body = 'B', tags = [],
+                author = author:ada, slug = 'old', is_published = true, total_views = 3,
+                show_cta = false, created_at = d'2020-01-01T00:00:00Z',
+                updated_at = d'2020-02-02T00:00:00Z';
+             DEFINE FIELD updated_at ON post TYPE datetime VALUE time::now();",
+        )
+        .await;
+        for migration in migrations() {
+            run(&db, migration).await;
+        }
+        assert_eq!(
+            string(&db, "SELECT VALUE <string>updated_at FROM post:old").await,
+            Some("2020-02-02T00:00:00Z".to_string())
+        );
+        assert_eq!(
+            int(&db, "SELECT VALUE comment_count FROM post:old").await,
+            Some(0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_title_keeps_the_address() {
+        let db = migrated_db().await;
+        let slug = "SELECT VALUE slug FROM post:p";
+        run(&db, create_post("p", "First Title", "")).await;
+        run(&db, "UPDATE post:p SET title = 'Second Title'").await;
+        assert_eq!(string(&db, slug).await, Some("first-title".to_string()));
+
+        // Emptying the slug asks for a new one.
+        run(&db, "UPDATE post:p SET slug = NONE").await;
+        assert_eq!(string(&db, slug).await, Some("second-title".to_string()));
+
+        run(&db, create_post("q", "Title", ", slug = 'chosen'")).await;
+        assert_eq!(
+            string(&db, "SELECT VALUE slug FROM post:q").await,
+            Some("chosen".to_string())
+        );
+        // Nothing in this title can go into an address.
+        run(&db, create_post("r", "!!!", "")).await;
+    }
+
+    #[tokio::test]
+    async fn activities_know_their_repository() {
+        let db = migrated_db().await;
+        for (source, expected) in [
+            (
+                "'https://github.com/Ada/Engine/pull/7'",
+                Some("https://github.com/ada/engine"),
+            ),
+            (
+                "'https://github.com/ada/engine'",
+                Some("https://github.com/ada/engine"),
+            ),
+            ("'https://github.com/ada'", None),
+            ("'https://example.com/a/b/c'", None),
+            ("NONE", None),
+        ] {
+            run(&db, "DELETE activity").await;
+            run(
+                &db,
+                format!("CREATE activity SET content = 'c', tags = [], source = {source}"),
+            )
+            .await;
+            assert_eq!(
+                string(&db, "SELECT VALUE repository FROM activity")
+                    .await
+                    .as_deref(),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_activities_uses_an_index() {
+        let db = migrated_db().await;
+        for (query, index) in [
+            (
+                "SELECT * FROM activity ORDER BY created_at DESC LIMIT 10",
+                "idx_activity_created_at",
+            ),
+            (
+                "SELECT * FROM activity WHERE repository = 'x' ORDER BY created_at DESC LIMIT 3",
+                "idx_activity_repository",
+            ),
+        ] {
+            let plan: surrealdb::types::Value =
+                run(&db, format!("{query} EXPLAIN")).await.take(0).unwrap();
+            let plan = format!("{plan:?}");
+            assert!(plan.contains(index), "{query}: {plan}");
+        }
     }
 
     #[tokio::test]
@@ -232,6 +411,9 @@ mod migration_core_tests {
         run(&db, create_post("draft", "Draft Post", "")).await;
         run(&db, "UPDATE post:draft SET is_published = true").await;
         run(&db, "UPDATE post:draft SET total_views = 1").await;
+        // Taking a post back and publishing it again is not news.
+        run(&db, "UPDATE post:draft SET is_published = false").await;
+        run(&db, "UPDATE post:draft SET is_published = true").await;
         run(
             &db,
             create_post(
