@@ -95,7 +95,8 @@ load, and nothing on the page will say so.
 - Every page must look finished with no posts at all.
 - Every page must work without JavaScript, contact form and search included.
 - Sentence case everywhere. No all-caps labels, middle dots, pipes or arrows.
-- Links are underlined.
+  Document titles are the exception: they join page and site name with a pipe.
+- Links in text are underlined. In navigation and lists the place says enough.
 - Dates are written out, as in "April 29, 2026". The API returns ISO timestamps
   and `components/date.rs` formats them.
 - Messages say what happened and what to do next. An empty list and a failed
@@ -104,7 +105,8 @@ load, and nothing on the page will say so.
 - Links to feeds and `raw.md` need `rel="external"`, or the router treats them as
   pages and shows a 404.
 - Addresses of posts, `/contact` and `/references` must not change. `/activity`
-  redirects to `/notes`.
+  redirects to `/notes`. The database makes the address of a new post from its
+  title, and keeps it when the title changes.
 - Raw Markdown is at `/post/:slug/raw.md` because Axum 0.8 does not allow a
   literal suffix after a path parameter in the same segment.
 

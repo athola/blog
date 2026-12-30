@@ -1,24 +1,35 @@
 # API Reference
 
-This document lists the consumer-facing HTTP endpoints exposed by this service.
+The HTTP endpoints of the site. `https://<your-domain>` stands for its address.
 
-## Base URL
+## Status codes
 
-- Production: `https://<your-domain>`
+| Status | Meaning |
+|--------|---------|
+| 400 | Something in the request is not acceptable. The answer says what. |
+| 403 | The API key is missing or wrong |
+| 429 | Too many requests. `Retry-After` says how many seconds to wait. |
+| 500 | The request could not be handled, for example because a query failed. The log has the reason. |
+| 503 | The database is not connected yet, or a feed could not be read from it |
 
 ## Health & Feeds
 
 ### `GET /health`
 
-Returns basic service status (used by DigitalOcean health checks).
+Answers 200 while the server runs, even without a database.
 
 ```bash
 curl -sS https://<your-domain>/health | jq
 ```
 
+### `GET /ready`
+
+Answers 200 once the database is connected, and 503 before that. App Platform
+sends visitors to an instance only after this succeeds.
+
 ### `GET /feed/rss.xml` and `GET /feed/feed.xml`
 
-Return the RSS 2.0 and Atom 1.0 feeds. `/rss` and `/rss.xml` also serve the RSS feed.
+Return the RSS 2.0 and Atom 1.0 feeds with the newest 50 posts. `/rss` and `/rss.xml` also serve the RSS feed.
 
 ```bash
 curl -sS https://<your-domain>/feed/rss.xml
@@ -51,7 +62,7 @@ These endpoints are implemented via Leptos server functions. By default they use
 
 Fetch published posts, optionally filtered by tag.
 
-- Inputs: `tags` (repeatable; optional)
+- Inputs: `tags[0]`, `tags[1]` and so on (optional, at most 20). A post needs one of them.
 
 ```bash
 # All posts
@@ -60,8 +71,8 @@ curl -sS -X POST https://<your-domain>/api/posts
 # Filter by tags
 curl -sS -X POST \
   -H 'content-type: application/x-www-form-urlencoded' \
-  --data-urlencode 'tags=rust' \
-  --data-urlencode 'tags=web-dev' \
+  --data-urlencode 'tags[0]=rust' \
+  --data-urlencode 'tags[1]=web-dev' \
   https://<your-domain>/api/posts
 ```
 
@@ -84,7 +95,8 @@ curl -sS -X POST https://<your-domain>/api/tags
 
 ### `POST /api/post`
 
-Fetch a single published post by slug.
+Fetch a single published post by slug, with its text as HTML. The answer is
+`null` if there is no such post.
 
 - Inputs: `slug` (required)
 
@@ -93,19 +105,6 @@ curl -sS -X POST \
   -H 'content-type: application/x-www-form-urlencoded' \
   --data-urlencode 'slug=my-post-slug' \
   https://<your-domain>/api/post
-```
-
-### `POST /api/increment_views`
-
-Increment view counter for a post.
-
-- Inputs: `id` (required; post record id suffix)
-
-```bash
-curl -sS -X POST \
-  -H 'content-type: application/x-www-form-urlencoded' \
-  --data-urlencode 'id=post-id' \
-  https://<your-domain>/api/increment_views
 ```
 
 ### `POST /api/references`
@@ -121,8 +120,9 @@ curl -sS -X POST https://<your-domain>/api/references
 Send a contact message (requires SMTP env vars on the server).
 
 - Inputs: `data[name]`, `data[email]`, `data[subject]`, `data[message]`
-- An unacceptable field is answered with an error that names it.
-- A browser that asks for `text/html` is redirected to `/contact?sent=true`.
+- An unacceptable field is answered with 400 and an error that names it.
+- A browser that asks for `text/html` is sent back to `/contact`, with the result in the address.
+- Each address may send 10 messages in 10 minutes.
 
 ```bash
 curl -sS -X POST \
@@ -136,7 +136,8 @@ curl -sS -X POST \
 
 ### `GET /api/activities?page=<n>`
 
-Fetch activities (paginated; 0-indexed).
+Fetch activities, newest first, 10 at a time. The first page is 0. `origin` says
+where a synced activity came from, and is `null` for one written here.
 
 ```bash
 curl -sS 'https://<your-domain>/api/activities?page=0'
@@ -152,7 +153,7 @@ the same GitHub repository. Projects without activity are left out.
 
 Create an activity.
 
-- Inputs: `api_key` (required; must equal the server's `ACTIVITY_API_KEY`), `activity[content]`, `activity[tags][<n>]`, `activity[source]`
+- Inputs: `api_key` (required; must equal the server's `ACTIVITY_API_KEY`, or the answer is 403), `activity[content]`, `activity[tags][<n>]`, `activity[source]`
 
 ```bash
 curl -sS -X POST \
@@ -165,6 +166,7 @@ curl -sS -X POST \
 
 ## Deprecated (redirected)
 
-The following older endpoints are retained as redirects to the `/api/*` equivalents:
+These older addresses redirect to the same name under `/api`:
 
-- `/posts`, `/tags`, `/post`, `/increment_views`, `/contact`, `/references`
+- `/posts`, `/tags`, `/post`
+- `/contact` and `/references`, except for GET, which shows the page

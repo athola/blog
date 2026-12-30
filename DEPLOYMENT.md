@@ -100,8 +100,16 @@ and `DB` must match `SURREAL_NS` and `SURREAL_DB` in App Platform. They are not
 in `/etc/surrealdb/env`, and an export with the wrong names succeeds but is
 empty.
 
+The scripts apply the migrations of the version you are about to deploy. Copy
+them to the droplet from a checkout of that version, and install `jq` there:
+
+```bash
+ssh root@YOUR_DROPLET_IP 'apt-get install -y jq && mkdir -p /root/blog'
+scp -r migrations scripts root@YOUR_DROPLET_IP:/root/blog/
+```
+
 `/root/upgrade-1-prepare.sh` installs 3.1.5 beside the old binary, exports the
-live data and rehearses the import:
+live data and rehearses the import and the migrations:
 
 ```bash
 #!/bin/bash
@@ -124,12 +132,23 @@ install -m 755 /tmp/surreal-3/surreal "$NEW"
 sed '/^DEFINE /s/string::is::/string::is_/g' /root/backup-2x.surql > /root/import-3x.surql
 grep -q '^INSERT' /root/import-3x.surql || { echo "The export is empty: check NS and DB"; exit 1; }
 
-# 3. Rehearse the import on a throwaway 3.1.5 server.
+# 3. Rehearse on a throwaway 3.1.5 server.
 "$NEW" start --user root --pass rehearsal --bind 127.0.0.1:8001 memory &
 trap "kill $!" EXIT
 sleep 5
 "$NEW" import --endpoint http://127.0.0.1:8001 --user root --pass rehearsal \
   --ns "$NS" --db "$DB" /root/import-3x.surql
+posts() {
+  curl -fsS -u root:rehearsal -H 'Accept: application/json' \
+    -H "Surreal-NS: $NS" -H "Surreal-DB: $DB" http://127.0.0.1:8001/sql \
+    --data 'SELECT title, slug, created_at, updated_at FROM post ORDER BY slug;' |
+    jq -c '.[0].result'
+}
+before=$(posts)
+SURREAL_ADDRESS=http://127.0.0.1:8001 SURREAL_NS=$NS SURREAL_DB=$DB \
+  SURREAL_ROOT_USER=root SURREAL_ROOT_PASS=rehearsal \
+  /root/blog/scripts/apply_migrations.sh
+[ "$before" = "$(posts)" ] || { echo "The migrations changed addresses or dates of posts"; exit 1; }
 echo "Ready to upgrade"
 ```
 
@@ -152,6 +171,7 @@ UNIT=/etc/systemd/system/surrealdb.service
 # Stop before touching the live database if anything is missing.
 test -x "$NEW"
 test -s /root/import-3x.surql
+test -x /root/blog/scripts/apply_migrations.sh
 grep -q 'surrealkv:///var/lib/surrealdb/data$' /root/surrealdb-3x.service
 test ! -e /root/surrealdb-2x.service   # left by an earlier run: roll back first
 
@@ -169,17 +189,19 @@ for _ in $(seq 30); do
   sleep 1
 done
 
-# 6. Import, then print the counts to compare with the old site.
+# 6. Import, migrate, then print the counts to compare with the old site.
 /usr/local/bin/surreal import --endpoint http://127.0.0.1:8000 \
   --user "$SURREAL_USER" --pass "$SURREAL_PASS" --ns "$NS" --db "$DB" \
   /root/import-3x.surql
+SURREAL_ADDRESS=http://127.0.0.1:8000 SURREAL_NS=$NS SURREAL_DB=$DB \
+  SURREAL_ROOT_USER=$SURREAL_USER SURREAL_ROOT_PASS=$SURREAL_PASS \
+  /root/blog/scripts/apply_migrations.sh
 curl -fsS -u "$SURREAL_USER:$SURREAL_PASS" -H 'Accept: application/json' \
   -H "Surreal-NS: $NS" -H "Surreal-DB: $DB" http://127.0.0.1:8000/sql \
   --data 'SELECT count() FROM post GROUP ALL; SELECT count() FROM reference GROUP ALL;'
 ```
 
-Then apply the migrations as in [Initialize the Database](#6-initialize-the-database)
-and deploy the application.
+Then deploy the application.
 
 To roll back, stop the service, move `/root/surrealdb-2x.service` back to
 `/etc/systemd/system/surrealdb.service`, run `systemctl daemon-reload` and start
@@ -275,7 +297,7 @@ Before continuing to Part 1b, run **Post-Provisioning Steps 1-2** (password and 
 
 ## Part 1b: TLS Reverse Proxy (Caddy)
 
-DigitalOcean App Platform containers block outbound connections on port 22, and App Platform instances don't join custom VPCs. The blog reaches SurrealDB through a Caddy reverse proxy terminating TLS on the droplet.
+The blog reaches SurrealDB over public HTTPS, through a Caddy reverse proxy that terminates TLS on the droplet. Anyone can reach that port, so the SurrealDB password protects the data. This setup does not use App Platform's VPC support.
 
 ### 1. Add DNS record
 
@@ -324,7 +346,7 @@ sudo journalctl -u caddy -n 50 | grep -i 'certificate obtained'
 curl -v https://db.YOUR_DOMAIN:8443/health   # expect HTTP/2 200
 ```
 
-The application talks to SurrealDB over a WebSocket at `wss://db.YOUR_DOMAIN:8443/rpc`. Keep `https://` in `SURREAL_ADDRESS`: the migration commands and the deploy workflow use the same address. `reverse_proxy` passes WebSockets through without extra settings.
+The application talks to SurrealDB over a WebSocket at `wss://db.YOUR_DOMAIN:8443/rpc`. Keep `https://` in `SURREAL_ADDRESS`: the migration script uses the same address. `reverse_proxy` passes WebSockets through without extra settings.
 
 Let's Encrypt issues the certificate via HTTP-01 on port 80 (opened in step 2 of Part 1). Renewal happens automatically. If port 80 is ever blocked or DNS changes, the cert will silently expire after ~30 days, so revisit this verification step whenever droplet networking changes.
 
@@ -342,17 +364,18 @@ Once the database is running, deploy the application on the DigitalOcean App Pla
 
 ### 2. Configure the App
 
--   **Name**: A descriptive name, e.g., `blog-web`.
+-   **Name**: `alexthola-blog`, as in `.do/app.yaml`. The commands in `.claude/commands` look the app up by this name.
 -   **Region**: Match the database droplet's region.
--   **Instance Size**: Basic is sufficient. No Professional-tier upgrade is needed since the app reaches SurrealDB over an encrypted WebSocket (via Caddy), not VPC private networking.
+-   **Instance Size**: `.do/app.yaml` uses `professional-xs`. A Basic size also works.
+-   **Health check**: Set the path to `/ready`, so that visitors reach an instance only once it has its database. If you also set a liveness check, use `/health`: a restart does not help when the database is down.
 -   **HTTP Port**: Set to `8080`.
 
 ### 3. Set Environment Variables
 
-Add the following as **encrypted** environment variables in the app's settings.
+Add these in the app's settings. Mark every name and password as **encrypted**.
 
 ```
-RUST_LOG=info
+RUST_ENV=production
 LEPTOS_SITE_ADDR=0.0.0.0:8080
 LEPTOS_SITE_ROOT=site
 LEPTOS_HASH_FILES=true
@@ -361,15 +384,20 @@ SURREAL_NS=production
 SURREAL_DB=alexthola_blog
 SURREAL_ROOT_USER=root
 SURREAL_ROOT_PASS=YOUR_SECURE_PASSWORD
+SMTP_HOST=smtp.example.com
+SMTP_USER=you@example.com
+SMTP_PASSWORD=YOUR_MAIL_PASSWORD
 ```
 
 **Notes**:
+- `RUST_ENV=production` turns on the strict security headers. The server then refuses to start without a database login. The Docker image sets it too.
+- Browsers remember the HTTPS header for a year. Turn production mode on only when the domain serves HTTPS for good.
+- Without the three `SMTP_` variables the site runs, but the contact form cannot send.
+- `ACTIVITY_API_KEY` allows creating notes over HTTP. Leave it out to refuse every such request.
+- **A push does not apply changes to `.do/app.yaml`.** Set new variables in the dashboard, or with `doctl apps update` and a spec that starts from `doctl apps spec get`.
 - `SURREAL_ADDRESS` points at the Caddy reverse proxy set up in Part 1b. TLS is terminated on the droplet. SurrealDB auth (`SURREAL_ROOT_USER`/`SURREAL_ROOT_PASS`) gates access.
-- Mark `SURREAL_ROOT_PASS`, `SURREAL_NS`, `SURREAL_DB`, and `SURREAL_ROOT_USER` as encrypted (`type: SECRET`) in the App spec.
 - `/notes` and `/references` show outside activity once these are set: `GITHUB_ACTIVITY_USER` for GitHub, and `X_USER_ID` with `X_BEARER_TOKEN` (as `type: SECRET`) for X. See [Activity Sync](wiki/Architecture.md#activity-sync) for what is stored and what X charges for.
-- Prior versions of this guide used an SSH tunnel or a private-IP direct connection; both have been retired. The tunnel scripts (`scripts/tunnel.sh`) remain in the repo and are still wired into the Dockerfile entrypoint, but only as a no-op shim:
-  - **Leave `TUNNEL_HOST` unset** in App Platform. With `TUNNEL_HOST` empty, `tunnel.sh` logs `No TUNNEL_HOST set, starting app without tunnel` and `exec`s `/app/blog` directly.
-  - Verify on first deploy: `doctl apps logs <APP_ID> --type=run | grep 'No TUNNEL_HOST set'`. If you see autossh log lines instead, the env var is being inherited from somewhere. Clear it before re-deploying, since with `TUNNEL_HOST` set but tunnel keys missing or autossh failing, `tunnel.sh` currently falls through to `exec /app/blog` anyway and the deploy will look healthy while routing is wrong.
+- `.do/app.yaml` starts `/app/blog` directly. `scripts/tunnel.sh`, the default command of the image, is for running it elsewhere behind an SSH tunnel.
 
 ### 4. Deploy
 
@@ -385,34 +413,21 @@ After the app is live, point your domain to it.
 
 ### 6. Initialize the Database
 
-The final step is to apply the database schema.
+Apply the schema from your own computer, in a checkout of the deployed version.
+It needs `curl` and `jq`, and is safe to run again:
 
 ```bash
-# Set environment variables locally
 export SURREAL_ADDRESS="https://db.YOUR_DOMAIN:8443"
 export SURREAL_NS="production"
 export SURREAL_DB="alexthola_blog"
 export SURREAL_ROOT_USER="root"
 export SURREAL_ROOT_PASS="YOUR_SECURE_PASSWORD"
-
-# Apply migrations through the Caddy proxy in numeric order. Needs `jq`.
-# `surreal sql` exits 0 even when statements fail, and `surreal import` skips
-# events, so send each file to the HTTP endpoint and check every result.
-# The parentheses keep a failure from closing your shell.
-(
-set -euo pipefail
-run_sql() {
-  curl -sS --fail-with-body -u "$SURREAL_ROOT_USER:$SURREAL_ROOT_PASS" \
-    -H 'Accept: application/json' "$@" "$SURREAL_ADDRESS/sql" |
-    jq -e 'all(.[]; .status == "OK")' > /dev/null
-}
-run_sql --data-binary "DEFINE NAMESPACE IF NOT EXISTS $SURREAL_NS; USE NS $SURREAL_NS; DEFINE DATABASE IF NOT EXISTS $SURREAL_DB;"
-for migration in migrations/00*.surql; do
-  echo "Applying ${migration}..."
-  run_sql -H "Surreal-NS: $SURREAL_NS" -H "Surreal-DB: $SURREAL_DB" --data-binary @"$migration"
-done
-)
+scripts/apply_migrations.sh
 ```
+
+The script stops at the first statement that fails. Do not use `surreal sql` or
+`surreal import` instead: the first hides failed statements, and the second
+skips events.
 
 **Note**: SurrealDB on port 8000 is bound to `127.0.0.1` and not opened in UFW, so direct `http://PUBLIC_IP:8000` connections are unreachable from off-droplet. Run all admin traffic through the public Caddy endpoint (`db.YOUR_DOMAIN:8443`) or SSH into the droplet and run `surreal sql` locally against `http://localhost:8000`.
 
@@ -450,7 +465,7 @@ Check the application's runtime logs for errors. You can do this in the DigitalO
 doctl apps logs <YOUR_APP_ID> --type=run --follow
 ```
 
-Common causes:
+The server reports what is wrong with its settings when it starts. Common causes:
 -   Missing or incorrect environment variables.
 -   Database connection failure (check firewall and `SURREAL_ADDRESS`).
 -   Incorrect port binding (the application must bind to `0.0.0.0:8080`).
@@ -470,7 +485,7 @@ Common causes:
     ```bash
     curl http://localhost:8000/health
     ```
-    If this fails, the database service is not running correctly. If it succeeds, the issue is likely with the firewall or the private network connection from the App Platform.
+    If this fails, the database service is not running correctly. If it succeeds, check Caddy with `curl https://db.YOUR_DOMAIN:8443/health` from your own computer, then `SURREAL_ADDRESS` in App Platform.
 
 ### Domain Not Propagating
 
@@ -498,7 +513,7 @@ If the issue persists after several hours, double-check the DNS records in your 
 
 **Monthly Tasks**
 -   Review application and database logs for unusual activity.
--   Update dependencies with `cargo update` and run tests before deploying.
+-   Update dependencies with `cargo update` and run `make test` and `make security` before deploying.
 -   Verify that database backups are being created successfully.
 
 **Quarterly Tasks**
@@ -531,15 +546,14 @@ curl http://169.254.169.254/metadata/v1/id
 
 -   **Droplet Sizing**: The $12/month Droplet (2GB RAM) is recommended; the 1GB option can cause out-of-memory errors.
 -   **Build Optimization**: The `Dockerfile` uses `CARGO_BUILD_JOBS=2` to limit parallel rustc instances and purges the `target/` directory before Kaniko's filesystem snapshot. Without this, the multi-GB build cache causes DO's builder to run out of memory.
--   **VPC Networking**: Only source-built apps (Dockerfile on DO) get VPC access. Deploying from a pre-built DOCR image does **not** provide VPC networking, even on Professional tier.
--   **CSS Hashing**: `hash-files = true` must be set in both Cargo.toml (runtime) and the Dockerfile build env (`LEPTOS_HASH_FILES=true`). A mismatch causes CSS 404 errors because filenames are hashed on disk but the HTML references unhashed URLs.
+-   **CSS Hashing**: `LEPTOS_HASH_FILES` overrides `hash-files` in Cargo.toml, both when building and when running. If the two differ, the CSS answers 404.
 -   **DNS Propagation**: DNS changes can take up to two hours to fully propagate.
 
 ### Cost and Scaling
 
 | Service                      | Monthly Cost |
 | ---------------------------- | ------------ |
-| App Platform (Basic)         | $12.00       |
+| App Platform                 | $12.00       |
 | SurrealDB Droplet            | $12.00       |
 | Droplet Backups              | $2.40        |
 | **Total**                    | **$26.40**   |
@@ -548,6 +562,3 @@ Consider upgrading resources when:
 -   Sustained CPU usage above 70% on the app.
 -   Sustained memory usage above 80% on the Droplet.
 -   Consistently slow database queries.
-
----
-*Last updated: 2026-03-27*

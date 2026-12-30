@@ -1,6 +1,6 @@
 # Roadmap
 
-This document outlines planned features and technical improvements for the blog engine.
+What is planned for the blog engine.
 
 ## Site Redesign 0.2.0 (`site-redesign-0.2.0`)
 
@@ -18,26 +18,19 @@ The rationale and usage rules are in
 - Post pages: canonical and Markdown `<link>` elements, Schema.org data, a table
   of contents, and a real 404 for posts that don't exist.
 
-## Q1 2026: Reader Experience
-
-This quarter improves the core reading experience.
+## Next
 
 -   **Full-text search**: The search in the header covers titles, summaries and topics. Searching the text of posts needs an index in SurrealDB.
-
-## Q2 2026: Community Features
-
-This quarter adds features for reader interaction.
-
--   **Comments**: A self-hosted commenting system will be added to allow for discussions on posts. The implementation will focus on privacy and performance, avoiding third-party tracking. It will be built directly within the existing Rust and SurrealDB stack.
--   **Social Sharing**: Implement lightweight social sharing links that use direct URLs rather than third-party JavaScript widgets. This will allow readers to share content easily without sacrificing page load performance or privacy.
--   **Newsletter Signup**: Add a newsletter signup form, likely integrated with a self-hosted or privacy-focused email provider. The focus will be on a non-intrusive design.
+-   **Comments**: Hosted on this site, without third-party tracking. The tables exist in `migrations/0003_add_comments.surql`; no page uses them yet.
+-   **Sharing links**: Plain links, without widgets from other sites.
+-   **Newsletter signup**: A form for new-post mails.
 
 ## Backlog
 
-These items are under consideration for future quarters.
+Ideas without an order.
 
 -   **JSON Feed**: Publish `/feed/feed.json` next to the Atom and RSS feeds.
 -   **Archive Pagination**: `/archive` renders every post in one pass. Page it once the list grows past about 200 posts.
--   **Admin Interface**: A simple, secure web interface for creating, editing, and managing posts. This would reduce the need to interact directly with the database or filesystem for content management.
--   **Offline Reading**: Implement basic Progressive Web App (PWA) functionality to allow articles to be read offline. This would improve the experience for readers with intermittent connectivity.
--   **AI-Powered Suggestions**: Experiment with using local, privacy-preserving AI models to suggest tags or generate summaries for new posts. This is a low-priority exploration, contingent on the maturity and performance of local AI models.
+-   **Admin Interface**: A page for writing and editing posts, instead of queries against the database.
+-   **Offline Reading**: Keep opened posts readable without a connection (PWA).
+-   **Suggested tags and summaries**: Try a local model for new posts. Low priority.

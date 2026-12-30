@@ -51,8 +51,8 @@ Use tokens, never hex values, in components. Write a new token as one
 
 - Add soft shadows, gradients, cards, or a hard edge under something that cannot
   be pressed.
-- Use all-caps labels, middle dots, pipes, arrows, or one accented word in a
-  heading.
+- Use all-caps labels, middle dots, arrows, or one accented word in a heading.
+- Use pipes, except between the page name and the site name in a document title.
 - Move anything before someone presses something.
 - Make a page that needs JavaScript to be read or a form that needs it to be sent.
 
