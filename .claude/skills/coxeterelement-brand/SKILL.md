@@ -5,7 +5,7 @@ description: Use when adding or changing any page, component, style or interface
 
 # Coxeterelement Brand
 
-The site is a parts catalog: a loud cover around plain, dense pages where things
+The site is a parts catalog: a colored cover around plain, dense pages where things
 are easy to find. The full reasoning is in `docs/design-decisions.md`. Tokens and
 classes are in `style/tailwind.css`. Read the class list there before adding one.
 
@@ -13,17 +13,17 @@ classes are in `style/tailwind.css`. Read the class list there before adding one
 
 ```css
 /*                 light    dark */
---color-cover:     #00694c  #0a3f30   /* around the page */
---color-cover-2:   #004e38  #072c22   /* tabs of other pages */
---color-cover-ink: #ffffff  #8ff0c4
---color-page:      #ffffff  #0a1613
---color-page-2:    #edf3ef  #13261f   /* notices, quotes */
---color-line:      #bfccc5  #365347   /* picture frames, row lines */
---color-ink:       #10201a  #e8f3ee
---color-ink-2:     #4c5f56  #a0b8ad   /* dates, summaries */
---color-link:      #00744f  #8ff0c4
---color-mark:      #d4500a  #ff9447   /* the marked point of a figure */
---color-key:       #ff9447  #ff9447   /* buttons */
+--color-cover:     #4b655a  #26352f   /* around the page */
+--color-cover-2:   #3b5148  #1c2823   /* tabs of other pages */
+--color-cover-ink: #ffffff  #b5cfc2
+--color-page:      #fbfcfb  #141a18
+--color-page-2:    #eef1ef  #1e2623   /* notices, quotes */
+--color-line:      #c8d0cb  #3e4a45   /* picture frames, row lines */
+--color-ink:       #1f2925  #dfe6e2
+--color-ink-2:     #56635d  #a0aca6   /* dates, summaries */
+--color-link:      #3c6655  #a9cbbb
+--color-mark:      #94661a  #d8b36d   /* the marked point of a figure */
+--color-key:       #d6b47c  #d6b47c   /* buttons */
 ```
 
 Use tokens, never hex values, in components. Write a new token as one

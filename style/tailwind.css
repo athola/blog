@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /*
- * A parts catalog: a loud cover around a plain page. Colors come from the
+ * A parts catalog: a colored cover around a plain page. Colors come from the
  * tokens here. Rules and contrast ratios: docs/design-decisions.md
  */
 
@@ -37,25 +37,25 @@
 
 /* Each pair is the light theme, then the dark one. */
 @theme static {
-    --color-cover: light-dark(#00694c, #0a3f30);
-    --color-cover-2: light-dark(#004e38, #072c22);
-    --color-cover-ink: light-dark(#ffffff, #8ff0c4);
+    --color-cover: light-dark(#4b655a, #26352f);
+    --color-cover-2: light-dark(#3b5148, #1c2823);
+    --color-cover-ink: light-dark(#ffffff, #b5cfc2);
 
-    --color-page: light-dark(#ffffff, #0a1613);
-    --color-page-2: light-dark(#edf3ef, #13261f);
-    --color-line: light-dark(#bfccc5, #365347);
-    --color-ink: light-dark(#10201a, #e8f3ee);
-    --color-ink-2: light-dark(#4c5f56, #a0b8ad);
-    --color-link: light-dark(#00744f, #8ff0c4);
-    --color-mark: light-dark(#d4500a, #ff9447);
-    --color-key-edge: light-dark(#10201a, #a34a10);
+    --color-page: light-dark(#fbfcfb, #141a18);
+    --color-page-2: light-dark(#eef1ef, #1e2623);
+    --color-line: light-dark(#c8d0cb, #3e4a45);
+    --color-ink: light-dark(#1f2925, #dfe6e2);
+    --color-ink-2: light-dark(#56635d, #a0aca6);
+    --color-link: light-dark(#3c6655, #a9cbbb);
+    --color-mark: light-dark(#94661a, #d8b36d);
+    --color-key-edge: light-dark(#1f2925, #7a5d2e);
 
     /* The same in both themes. */
-    --color-key: #ff9447;
+    --color-key: #d6b47c;
     --color-key-plain: #ffffff;
-    --color-key-ink: #10201a;
-    --color-code: #10201a;
-    --color-code-ink: #e8f3ee;
+    --color-key-ink: #1f2925;
+    --color-code: #1f2925;
+    --color-code-ink: #dfe6e2;
 
     --font-head: "Archivo Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
     --font-sans: "Atkinson Hyperlegible Next", system-ui, sans-serif;
