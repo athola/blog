@@ -138,8 +138,9 @@ trap "kill $!" EXIT
 sleep 5
 "$NEW" import --endpoint http://127.0.0.1:8001 --user root --pass rehearsal \
   --ns "$NS" --db "$DB" /root/import-3x.surql
+login=root:rehearsal
 posts() {
-  curl -fsS -u root:rehearsal -H 'Accept: application/json' \
+  curl -fsS -u "$login" -H 'Accept: application/json' \
     -H "Surreal-NS: $NS" -H "Surreal-DB: $DB" http://127.0.0.1:8001/sql \
     --data 'SELECT title, slug, created_at, updated_at FROM post ORDER BY slug;' |
     jq -c '.[0].result'
