@@ -91,9 +91,10 @@ jobs:
       if: matrix.profile == 'dev'
       env:
         VERSION: 0.3.2
-        SHA256: b2c95fd0abcc1028b0e12e6d41ff4bfa9bae107453d20cf72bdce53f6b299932
+        SHA256: bb550cfebbac2fcf8a86297f2283472d5f7e807348c7a3810cdd03f1fbca20ce
       run: |
-        name=cargo-leptos-x86_64-unknown-linux-musl
+        # Not the musl build, which downloads a Tailwind that Ubuntu cannot start
+        name=cargo-leptos-x86_64-unknown-linux-gnu
         curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
           "https://github.com/leptos-rs/cargo-leptos/releases/download/v${VERSION}/${name}.tar.gz"
         echo "${SHA256}  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check
