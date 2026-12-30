@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use tokio_retry::{strategy::ExponentialBackoff, RetryIf};
+use tokio_retry::{RetryIf, strategy::ExponentialBackoff};
 use tracing::{error, warn};
 
 /// Configuration for retry behavior when invoking asynchronous operations.
@@ -72,7 +72,7 @@ where
         }
         retry
     };
-    let result = RetryIf::spawn(config.strategy(), operation, should_retry).await;
+    let result = RetryIf::start(config.strategy(), operation, should_retry).await;
     if let Err(err) = &result {
         error!(error = ?err, context, "Operation failed, giving up");
     }
@@ -95,13 +95,7 @@ mod tests {
             || {
                 attempts.set(attempts.get() + 1);
                 let failed = attempts.get() <= failures;
-                async move {
-                    if failed {
-                        Err("no")
-                    } else {
-                        Ok("yes")
-                    }
-                }
+                async move { if failed { Err("no") } else { Ok("yes") } }
             },
         ));
         (result, attempts.get())

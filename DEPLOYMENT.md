@@ -44,8 +44,8 @@ packages:
 runcmd:
   # One command, so that a file with the wrong checksum is not installed.
   - |
-    curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz &&
-    echo "f7d515203ba0010bde3fc6a5706ce7327d356aca293fbba8424d442f5dcb5002  /tmp/surreal.tgz" | sha256sum --check &&
+    curl -fsSL https://download.surrealdb.com/v4.1.6/surreal-v4.1.6.linux-amd64.tgz -o /tmp/surreal.tgz &&
+    echo "691ce7915ef2f4e4fb6f6bd2fa83e17a10e1a7a85f2016369b26bc6b9cdda759  /tmp/surreal.tgz" | sha256sum --check &&
     tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal
   - chmod 755 /usr/local/bin/surreal
   - rm /tmp/surreal.tgz
@@ -78,16 +78,16 @@ system_info:
 final_message: "Droplet setup is complete. SSH into the Droplet to set the database password and configure the firewall."
 ```
 
-### Upgrading SurrealDB (2.x to 3.x)
+### Upgrading SurrealDB (2.x to 4.x)
 
-The application pins the `surrealdb` client to 3.1.5. A 3.x client cannot talk
+The application pins the `surrealdb` client to 4.1.6. A 4.x client cannot talk
 to a 2.x server (both the protocol and the on-disk storage format changed), so
-an existing droplet must be upgraded to 3.x **in the same change window as the
-3.x application deploy**. Upgrading the droplet ahead of the app deploy takes
-the live site down, because the currently deployed 2.x app cannot reach a 3.x
+an existing droplet must be upgraded to 4.x **in the same change window as the
+4.x application deploy**. Upgrading the droplet ahead of the app deploy takes
+the live site down, because the currently deployed 2.x app cannot reach a 4.x
 server.
 
-Because the storage format changed, export on 2.x and re-import on 3.x rather
+Because the storage format changed, export on 2.x and re-import on 4.x rather
 than swapping the binary in place. Merging to `master` deploys the application
 straight away, so run the first script well before that. It leaves the live
 database running.
@@ -112,7 +112,10 @@ ssh root@YOUR_DROPLET_IP 'apt-get install -y jq && mkdir -p /root/blog'
 scp -r migrations scripts root@YOUR_DROPLET_IP:/root/blog/
 ```
 
-`/root/upgrade-1-prepare.sh` installs 3.1.5 beside the old binary, exports the
+SurrealDB 4 needs glibc 2.34 or later, which Ubuntu has had since 22.04. Check
+the droplet with `ldd --version`.
+
+`/root/upgrade-1-prepare.sh` installs 4.1.6 beside the old binary, exports the
 live data and rehearses the import and the migrations:
 
 ```bash
@@ -121,28 +124,28 @@ set -euo pipefail
 set -a; source /etc/surrealdb/env; set +a
 NS=production; DB=alexthola_blog
 OLD=/root/.surrealdb/surreal   # the 2.x binary the service runs now
-NEW=/usr/local/bin/surreal-3.1.5
+NEW=/usr/local/bin/surreal-4.1.6
 
-# 1. Install 3.1.5 beside the old binary.
-curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
-echo "f7d515203ba0010bde3fc6a5706ce7327d356aca293fbba8424d442f5dcb5002  /tmp/surreal.tgz" | sha256sum --check
-mkdir -p /tmp/surreal-3 && tar -xzf /tmp/surreal.tgz -C /tmp/surreal-3
-install -m 755 /tmp/surreal-3/surreal "$NEW"
+# 1. Install 4.1.6 beside the old binary.
+curl -fsSL https://download.surrealdb.com/v4.1.6/surreal-v4.1.6.linux-amd64.tgz -o /tmp/surreal.tgz
+echo "691ce7915ef2f4e4fb6f6bd2fa83e17a10e1a7a85f2016369b26bc6b9cdda759  /tmp/surreal.tgz" | sha256sum --check
+mkdir -p /tmp/surreal-4 && tar -xzf /tmp/surreal.tgz -C /tmp/surreal-4
+install -m 755 /tmp/surreal-4/surreal "$NEW"
 
-# 2. Export from the running 2.x server. 3.x renamed `string::is::email` to
+# 2. Export from the running 2.x server. Later versions renamed `string::is::email` to
 #    `string::is_email`, so fix the schema lines and leave the posts alone.
 "$OLD" export --endpoint http://127.0.0.1:8000 \
   --user "$SURREAL_USER" --pass "$SURREAL_PASS" --ns "$NS" --db "$DB" \
   /root/backup-2x.surql
-sed '/^DEFINE /s/string::is::/string::is_/g' /root/backup-2x.surql > /root/import-3x.surql
-grep -q '^INSERT' /root/import-3x.surql || { echo "The export is empty: check NS and DB"; exit 1; }
+sed '/^DEFINE /s/string::is::/string::is_/g' /root/backup-2x.surql > /root/import-4x.surql
+grep -q '^INSERT' /root/import-4x.surql || { echo "The export is empty: check NS and DB"; exit 1; }
 
-# 3. Rehearse on a throwaway 3.1.5 server.
+# 3. Rehearse on a throwaway 4.1.6 server.
 "$NEW" start --user root --pass rehearsal --bind 127.0.0.1:8001 memory &
 trap "kill $!" EXIT
 sleep 5
 "$NEW" import --endpoint http://127.0.0.1:8001 --user root --pass rehearsal \
-  --ns "$NS" --db "$DB" /root/import-3x.surql
+  --ns "$NS" --db "$DB" /root/import-4x.surql
 login=root:rehearsal
 posts() {
   curl -fsS -u "$login" -H 'Accept: application/json' \
@@ -159,26 +162,26 @@ echo "Ready to upgrade"
 ```
 
 If it ends with `Ready to upgrade`, save the systemd unit from the cloud-init
-script above as `/root/surrealdb-3x.service`, without the indentation. It runs
+script above as `/root/surrealdb-4x.service`, without the indentation. It runs
 `/usr/local/bin/surreal` on `surrealkv:///var/lib/surrealdb/data`.
 
 Then start the change window. Posts edited since the export are not in it, so
 run the first script again if there were any. `/root/upgrade-2-switch.sh` stops
-2.x and starts 3.1.5 with the data:
+2.x and starts 4.1.6 with the data:
 
 ```bash
 #!/bin/bash
 set -euo pipefail
 set -a; source /etc/surrealdb/env; set +a
 NS=production; DB=alexthola_blog
-NEW=/usr/local/bin/surreal-3.1.5
+NEW=/usr/local/bin/surreal-4.1.6
 UNIT=/etc/systemd/system/surrealdb.service
 
 # Stop before touching the live database if anything is missing.
 test -x "$NEW"
-test -s /root/import-3x.surql
+test -s /root/import-4x.surql
 test -x /root/blog/scripts/apply_migrations.sh
-grep -q 'surrealkv:///var/lib/surrealdb/data$' /root/surrealdb-3x.service
+grep -q 'surrealkv:///var/lib/surrealdb/data$' /root/surrealdb-4x.service
 test ! -e /root/surrealdb-2x.service   # left by an earlier run: roll back first
 test ! -e /var/lib/surrealdb/data   # left by an earlier run: delete it first
 
@@ -186,9 +189,9 @@ test ! -e /var/lib/surrealdb/data   # left by an earlier run: delete it first
 cp -a "$UNIT" /root/surrealdb-2x.service
 systemctl stop surrealdb
 
-# 5. Start 3.1.5 on an empty data directory.
+# 5. Start 4.1.6 on an empty data directory.
 install -m 755 "$NEW" /usr/local/bin/surreal
-install -m 644 /root/surrealdb-3x.service "$UNIT"
+install -m 644 /root/surrealdb-4x.service "$UNIT"
 systemctl daemon-reload
 systemctl enable --now surrealdb
 for _ in $(seq 30); do
@@ -199,7 +202,7 @@ done
 # 6. Import, migrate, then print the counts to compare with the old site.
 /usr/local/bin/surreal import --endpoint http://127.0.0.1:8000 \
   --user "$SURREAL_USER" --pass "$SURREAL_PASS" --ns "$NS" --db "$DB" \
-  /root/import-3x.surql
+  /root/import-4x.surql
 SURREAL_ADDRESS=http://127.0.0.1:8000 SURREAL_NS=$NS SURREAL_DB=$DB \
   SURREAL_ROOT_USER=$SURREAL_USER SURREAL_ROOT_PASS=$SURREAL_PASS \
   /root/blog/scripts/apply_migrations.sh
@@ -276,8 +279,8 @@ If you prefer manual Droplet configuration over the cloud-init script, create a 
 
 ```bash
 ssh root@YOUR_DROPLET_IP
-curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
-echo "f7d515203ba0010bde3fc6a5706ce7327d356aca293fbba8424d442f5dcb5002  /tmp/surreal.tgz" | sha256sum --check &&
+curl -fsSL https://download.surrealdb.com/v4.1.6/surreal-v4.1.6.linux-amd64.tgz -o /tmp/surreal.tgz
+echo "691ce7915ef2f4e4fb6f6bd2fa83e17a10e1a7a85f2016369b26bc6b9cdda759  /tmp/surreal.tgz" | sha256sum --check &&
   tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal && chmod 755 /usr/local/bin/surreal
 ```
 

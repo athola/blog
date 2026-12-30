@@ -3,8 +3,8 @@
 # The Makefile and the CI jobs both run this, so the version is set here only.
 set -euo pipefail
 
-VERSION=3.1.5
-SHA256=f7d515203ba0010bde3fc6a5706ce7327d356aca293fbba8424d442f5dcb5002
+VERSION=4.1.6
+SHA256=691ce7915ef2f4e4fb6f6bd2fa83e17a10e1a7a85f2016369b26bc6b9cdda759
 INSTALL_DIR="$HOME/.surrealdb"
 
 if [ -x "$INSTALL_DIR/surreal" ] && "$INSTALL_DIR/surreal" version | grep -qF "$VERSION"; then
@@ -23,7 +23,7 @@ trap 'rm -rf "$download_dir"' EXIT
 
 echo "Downloading SurrealDB $VERSION..."
 curl -fsSL --retry 3 --max-time 240 -o "$download_dir/surreal.tgz" \
-    "https://github.com/surrealdb/surrealdb/releases/download/v$VERSION/surreal-v$VERSION.linux-amd64.tgz"
+    "https://download.surrealdb.com/v$VERSION/surreal-v$VERSION.linux-amd64.tgz"
 echo "$SHA256  $download_dir/surreal.tgz" | sha256sum --check --quiet
 tar -xzf "$download_dir/surreal.tgz" -C "$download_dir" surreal
 

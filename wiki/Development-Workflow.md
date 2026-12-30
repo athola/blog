@@ -7,7 +7,7 @@ starts the database, the server and live reload at `http://127.0.0.1:3007`.
 
 | Command | What it does |
 |---------|--------------|
-| `make test` | Every test. The server suite needs SurrealDB 3.x and is skipped without it. |
+| `make test` | Every test. The server suite needs SurrealDB 4.x and is skipped without it. |
 | `make test-migrations` | The migrations only |
 | `make test-server-integration` | The server suite only |
 | `make test-coverage-html` | Coverage report in `test-results/coverage/html` |

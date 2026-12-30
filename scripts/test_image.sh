@@ -10,7 +10,7 @@ set -euo pipefail
 image=${1:?usage: test_image.sh IMAGE}
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-DB_IMAGE=surrealdb/surrealdb:v3.1.5@sha256:408c6930d730adcf65d4bf91f385381e75d9db32663a33ee1b026c4d43914732
+DB_IMAGE=surrealdb/surrealdb:v4.1.6@sha256:355f4b43bcd57c5f32f4c9e9c0750569e572cd7b903cd4e6f75c0d55c895946b
 DB_PORT=${DB_PORT:-8000}
 SITE_PORT=${SITE_PORT:-8080}
 POST_TITLE="Image test post"

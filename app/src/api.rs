@@ -594,7 +594,7 @@ mod tests {
     #[tokio::test]
     async fn activities_the_database_refuses_are_an_error() {
         let db = database().await;
-        let refused = db::save_activities(&db, vec![activity("a", "Hi", "2026-12-30")]).await;
+        let refused = db::save_activities(&db, vec![activity("a", "Hi", "yesterday")]).await;
         assert!(refused.is_err());
     }
 

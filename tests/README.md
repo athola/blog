@@ -4,7 +4,7 @@
 |---|---|---|---|
 | Unit | beside the code in each crate | nothing | `cargo test --workspace --exclude frontend --lib --bins` |
 | Migrations | `tests/migration_core_tests.rs` | nothing (in-memory SurrealDB) | `make test-migrations` |
-| Server | `server/tests/server_integration_tests.rs` | `surreal` 3 on `PATH` | `make test-server-integration` |
+| Server | `server/tests/server_integration_tests.rs` | `surreal` 4 on `PATH` | `make test-server-integration` |
 
 `make test` builds the frontend assets and runs everything.
 

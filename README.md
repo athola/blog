@@ -42,7 +42,7 @@ Visit `http://127.0.0.1:3007`. The database starts without posts.
 
 - **Server-side rendering** via Leptos and Axum for fast first paint and
   progressive hydration.
-- **SurrealDB 3.x** for posts, projects and notes, with the schema under
+- **SurrealDB 4.x** for posts, projects and notes, with the schema under
   `migrations/`. The server reconnects by itself.
 - **Markdown with math**: KaTeX rendering for technical posts.
 - **A look of its own**: a parts catalog in a green cover, with root
@@ -68,7 +68,7 @@ graph LR
     U[Browser] --> APP[Axum app<br/>SSR + API<br/>DO App Platform]
     APP --> WASM[Leptos WASM<br/>hydrated client]
     APP -->|TLS :8443| CADDY[Caddy reverse proxy<br/>droplet]
-    CADDY -->|localhost :8000| DB[SurrealDB 3.x<br/>droplet]
+    CADDY -->|localhost :8000| DB[SurrealDB 4.x<br/>droplet]
 
     style APP fill:#10b981,stroke:#047857,color:#0b1f17
     style WASM fill:#e3f2fd,stroke:#1e40af,color:#0b1f42
@@ -112,11 +112,11 @@ graph LR
 
 ### Prerequisites
 
-- **Rust** toolchain with the WASM target:
-  `rustup target add wasm32-unknown-unknown`.
+- **[rustup](https://rustup.rs/)**: installs the Rust version and WASM target
+  in `rust-toolchain.toml` on the first build.
 - **`cargo-leptos`** and other cargo tools: installed by
   `make install-pkgs`.
-- **SurrealDB 3.1+**: installed via `make install-surrealdb` or from
+- **SurrealDB 4.1+**: installed via `make install-surrealdb` or from
   [surrealdb.com](https://surrealdb.com/).
 - **`jq`** and **`curl`**: used to apply the migrations.
 - **Node.js**: only for `make lint-md` and `make precommit`, which run

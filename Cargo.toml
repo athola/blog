@@ -5,7 +5,6 @@ version.workspace = true
 authors.workspace = true
 license.workspace = true
 description.workspace = true
-homepage.workspace = true
 repository.workspace = true
 documentation.workspace = true
 keywords.workspace = true
@@ -19,7 +18,7 @@ name = "migration_core_tests"
 path = "tests/migration_core_tests.rs"
 
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["app", "frontend", "markdown", "server", "shared_utils"]
 
 [workspace.package]
@@ -27,30 +26,29 @@ version = "0.2.0"
 authors = ["Alex Thola <alexthola@gmail.com>"]
 license = "AGPL-3.0-or-later"
 description = "A public webblog"
-homepage = "https://github.com/athola/blog"
 repository = "https://github.com/athola/blog"
-readme = "https://github.com/athola/blog/README.md"
 documentation = "https://github.com/athola/blog/docs"
 keywords = ["axum", "blog", "leptos", "web", "website"]
 categories = ["website"]
-edition = "2021"
+edition = "2024"
 
 [workspace.dependencies]
-axum = { version = "0.8.7", features = ["macros"] }
-chrono = "0.4.44"
+axum = { version = "0.8.9", features = ["macros"] }
+chrono = "0.4.46"
 # Needs 0.8.21 or later, where https://github.com/leptos-rs/leptos/pull/4853 fixed a
 # race that left some server-rendered pages loading forever.
-leptos = { version = "0.8.23", features = ["rustls", "nightly"], default-features = false }
-leptos_axum = "0.8.7"
-leptos_meta = "0.8.5"
-leptos_router = { version = "0.8.11", features = ["nightly"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-serde = { version = "1.0.226", features = ["derive"] }
-serde_json = "1.0"
+leptos = { version = "0.8.23", features = ["rustls"], default-features = false }
+leptos_axum = "0.8.10"
+leptos_meta = "0.8.7"
+leptos_router = "0.8.17"
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "query", "rustls"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
 shared_utils = { path = "shared_utils" }
-surrealdb = { version = "3.1.5", default-features = false }
-tokio-retry = "0.3"
-tracing = "0.1"
+surrealdb = { version = "4.1.6", default-features = false }
+tokio = "1.55.1"
+tokio-retry = "0.3.2"
+tracing = "0.1.45"
 
 [[workspace.metadata.leptos]]
 # Selects this site with `cargo leptos --project`.
@@ -100,7 +98,7 @@ lib-profile-release = "wasm-release"
 
 [dev-dependencies]
 surrealdb = { workspace = true, features = ["kv-mem"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 # Defines a size-optimized profile for the WASM bundle in release mode
 [profile.wasm-release]

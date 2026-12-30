@@ -3,7 +3,7 @@
 
 # Stage 1: build. rust-toolchain.toml picks the compiler; this image only has to
 # provide rustup.
-FROM rustlang/rust:nightly-slim@sha256:fb3c339182a7f4cf4af2ea8e0c6659141c66f4438e95a2f3bde11f74e08e8732 AS builder
+FROM rust:1.101.0-slim-trixie@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97 AS builder
 
 # Set shell options for proper pipe error handling
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -26,8 +26,8 @@ RUN rustup toolchain install
 
 # Install cargo-leptos and wasm-bindgen-cli (pinned versions for reproducible builds)
 # --locked uses each crate's bundled Cargo.lock so yanked transitive deps (e.g. core2 0.4.0) don't break the install.
-RUN cargo install --locked cargo-leptos --version 0.3.2 && \
-    cargo install --locked wasm-bindgen-cli --version 0.2.120 && \
+RUN cargo install --locked cargo-leptos --version 0.3.14 && \
+    cargo install --locked wasm-bindgen-cli --version 0.2.131 && \
     rustup target add wasm32-unknown-unknown
 
 # Compile C dependencies with clang
@@ -57,8 +57,9 @@ RUN CARGO_BUILD_JOBS=2 LEPTOS_HASH_FILES=true cargo leptos build --release && \
     cp /work/Cargo.toml /artifacts/Cargo.toml && \
     rm -rf /work/target
 
-# Stage 2: Runtime Environment - using Ubuntu 24.04 LTS for latest stable support
-FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS runner
+# Stage 2: runtime. Its glibc must be at least as new as the one in the build image,
+# or the server does not start.
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runner
 
 # Set shell options for proper pipe error handling
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

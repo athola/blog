@@ -34,6 +34,10 @@ run_sql() {
 }
 
 run_sql --data-binary "DEFINE NAMESPACE IF NOT EXISTS \`$SURREAL_NS\`; USE NS \`$SURREAL_NS\`; DEFINE DATABASE IF NOT EXISTS \`$SURREAL_DB\`;"
+# Every run defines all fields again. At level 4, the default for new databases,
+# SurrealDB refuses that for a required field once the table has rows.
+run_sql -H "Surreal-NS: $SURREAL_NS" -H "Surreal-DB: $SURREAL_DB" \
+    --data-binary "ALTER DATABASE \`$SURREAL_DB\` COMPATIBILITY 3;"
 
 for migration in migrations/*.surql; do
     echo "Applying $migration"

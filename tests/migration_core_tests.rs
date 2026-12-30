@@ -31,6 +31,8 @@ fn migrations() -> Vec<String> {
 async fn empty_db() -> Surreal<Db> {
     let db = Surreal::new::<Mem>(()).await.expect("in-memory database");
     db.use_ns("test").use_db("test").await.expect("namespace");
+    // As in scripts/apply_migrations.sh, which says why.
+    run(&db, "ALTER DATABASE test COMPATIBILITY 3").await;
     db
 }
 

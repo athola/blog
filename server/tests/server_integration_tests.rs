@@ -57,8 +57,8 @@ fn surreal_available() -> bool {
     let output = Command::new("surreal").arg("version").output();
     let version = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
     assert!(
-        matches!(&version, Ok(version) if version.starts_with("3.")),
-        "SurrealDB 3 must be on PATH (make install-surrealdb), or SKIP_SERVER_TESTS set: {version:?}"
+        matches!(&version, Ok(version) if version.starts_with("4.")),
+        "SurrealDB 4 must be on PATH (make install-surrealdb), or SKIP_SERVER_TESTS set: {version:?}"
     );
     true
 }

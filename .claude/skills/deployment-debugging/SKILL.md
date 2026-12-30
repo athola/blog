@@ -26,7 +26,7 @@ description: Use when diagnosing DigitalOcean App Platform deployment failures, 
 ### Every page answers 503
 - **Meaning**: `/health` answers 200 but `/ready` and the pages answer 503 until the database is connected.
 - **Check**: The run log names the reason. Then try `curl https://db.DOMAIN:8443/health`. On the droplet, use `systemctl status surrealdb caddy`, and `tcpdump -i eth0 port 8443 -nn` to see whether requests arrive.
-- **Version**: A 3.x app cannot talk to a 2.x server. See "Upgrading SurrealDB" in `DEPLOYMENT.md`.
+- **Version**: A 4.x app cannot talk to a 2.x server. See "Upgrading SurrealDB" in `DEPLOYMENT.md`.
 
 ### Secrets are lost after a spec update
 - **Symptom**: The log shows `${SURREAL_ADDRESS}` literally, or a setting is missing.
