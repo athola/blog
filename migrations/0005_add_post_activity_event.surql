@@ -4,6 +4,8 @@ DEFINE EVENT OVERWRITE post_activity ON TABLE post
 WHEN ($event = "UPDATE" || $event = "CREATE")
     && $after.is_published = true
     && ($before.is_published = false || $before.is_published = NONE)
+    -- Without a slug, the post has no address.
+    && ($after.slug || string::slug($after.title) != "")
 THEN {
     LET $slug = $after.slug || string::slug($after.title);
     LET $post_url = "https://alexthola.com/post/" + $slug;

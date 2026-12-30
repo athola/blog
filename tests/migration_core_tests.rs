@@ -167,11 +167,21 @@ mod migration_core_tests {
                 "post slug is taken",
                 create_post("second", "Other", ", slug = 'first'"),
             ),
+            (
+                "post slug doesn't fit in an address",
+                create_post("third", "Third", ", slug = 'c#'"),
+            ),
             ("comment email is malformed", comment("hi", "nope")),
             (
                 "a project's language has no percentage",
                 "CREATE reference SET title = 'T', description = 'D', url = 'U', tags = [], \
                  tech_stack = ['Rust', 'C'], teck_stack_percentage = [100]"
+                    .to_string(),
+            ),
+            (
+                "a project's percentage is more than all of it",
+                "CREATE reference SET title = 'T', description = 'D', url = 'U', tags = [], \
+                 tech_stack = ['Rust'], teck_stack_percentage = [300]"
                     .to_string(),
             ),
             (
@@ -239,9 +249,10 @@ mod migration_core_tests {
     }
 
     #[tokio::test]
-    async fn readers_do_not_see_the_addresses_of_commenters() {
+    async fn readers_see_neither_drafts_nor_the_addresses_of_commenters() {
         let db = migrated_db().await;
-        run(&db, create_post("p", "Post", "")).await;
+        run(&db, create_post("p", "Post", ", is_published = true")).await;
+        run(&db, create_post("draft", "Draft", "")).await;
         run(
             &db,
             "CREATE comment SET content = 'c', author_name = 'Bob', post_id = post:p,
@@ -258,6 +269,14 @@ mod migration_core_tests {
         })
         .await
         .expect("reader account");
+        assert_eq!(
+            string(
+                &db,
+                "RETURN array::join((SELECT VALUE title FROM post), ',')"
+            )
+            .await,
+            Some("Post".to_string())
+        );
         assert_eq!(
             string(&db, "SELECT VALUE author_name FROM comment").await,
             Some("Bob".to_string())
@@ -305,18 +324,22 @@ mod migration_core_tests {
     }
 
     #[tokio::test]
-    async fn migrating_an_old_database_keeps_update_dates() {
+    async fn migrating_an_old_database_keeps_dates_and_finds_repositories() {
         let db = empty_db().await;
         // What the first release defined.
         run(
             &db,
             "DEFINE TABLE author SCHEMALESS; DEFINE TABLE post SCHEMALESS;
+             DEFINE TABLE activity SCHEMALESS;
              CREATE author:ada SET name = 'Ada', email = 'ada@example.com';
              CREATE post:old SET title = 'Old', summary = 'S', body = 'B', tags = [],
                 author = author:ada, slug = 'old', is_published = true, total_views = 3,
                 show_cta = false, created_at = d'2020-01-01T00:00:00Z',
                 updated_at = d'2020-02-02T00:00:00Z';
-             DEFINE FIELD updated_at ON post TYPE datetime VALUE time::now();",
+             DEFINE FIELD updated_at ON post TYPE datetime VALUE time::now();
+             CREATE activity:old SET content = 'c', tags = [],
+                source = 'https://github.com/Ada/Engine/pull/1',
+                created_at = d'2020-01-01T00:00:00Z';",
         )
         .await;
         for migration in migrations() {
@@ -325,6 +348,10 @@ mod migration_core_tests {
         assert_eq!(
             string(&db, "SELECT VALUE <string>updated_at FROM post:old").await,
             Some("2020-02-02T00:00:00Z".to_string())
+        );
+        assert_eq!(
+            string(&db, "SELECT VALUE repository FROM activity:old").await,
+            Some("https://github.com/ada/engine".to_string())
         );
         assert_eq!(
             int(&db, "SELECT VALUE comment_count FROM post:old").await,

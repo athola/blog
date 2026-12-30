@@ -15,15 +15,17 @@ DEFINE FIELD OVERWRITE twitter ON author TYPE option<string>;
 DEFINE FIELD OVERWRITE github ON author TYPE option<string>;
 
 -- Post table: Stores blog posts
-DEFINE TABLE OVERWRITE post TYPE NORMAL SCHEMAFULL 
-    PERMISSIONS 
-        FOR select FULL
+DEFINE TABLE OVERWRITE post TYPE NORMAL SCHEMAFULL
+    PERMISSIONS
+        FOR select WHERE is_published = true
         FOR create, update, delete NONE;
 
 DEFINE FIELD OVERWRITE title ON post TYPE string ASSERT $value != NONE;
 DEFINE FIELD OVERWRITE summary ON post TYPE string ASSERT $value != NONE;
 DEFINE FIELD OVERWRITE body ON post TYPE string ASSERT $value != NONE;
-DEFINE FIELD OVERWRITE slug ON post TYPE option<string>;
+-- Part of an address. Anything else in it would lead somewhere else.
+DEFINE FIELD OVERWRITE slug ON post TYPE option<string>
+    ASSERT $value = NONE OR string::matches($value, "^[\\w-]*$");
 DEFINE FIELD OVERWRITE tags ON post TYPE array<string> ASSERT $value != NONE;
 DEFINE FIELD OVERWRITE author ON post TYPE record<author> ASSERT $value != NONE;
 DEFINE FIELD OVERWRITE read_time ON post TYPE option<int>;
@@ -50,7 +52,8 @@ DEFINE FIELD OVERWRITE tags ON reference TYPE array<string>;
 DEFINE FIELD OVERWRITE tech_stack ON reference TYPE array<string>;
 -- One for each of tech_stack.
 DEFINE FIELD OVERWRITE teck_stack_percentage ON reference TYPE array<int>
-    ASSERT array::len($value) = array::len($this.tech_stack);
+    ASSERT array::len($value) = array::len($this.tech_stack)
+        AND array::all($value, |$share: int| $share >= 0 AND $share <= 100);
 DEFINE FIELD OVERWRITE is_published ON reference TYPE bool DEFAULT false;
 DEFINE FIELD OVERWRITE created_at ON reference TYPE datetime DEFAULT time::now();
 DEFINE FIELD OVERWRITE updated_at ON reference TYPE datetime VALUE time::now();

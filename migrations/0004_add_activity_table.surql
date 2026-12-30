@@ -13,7 +13,8 @@ DEFINE FIELD OVERWRITE created_at ON activity TYPE datetime DEFAULT time::now();
 -- The repository that `source` is in, as https://github.com/owner/name in lower
 -- case, so that a project's activity can be looked up by index.
 DEFINE FIELD OVERWRITE repository ON activity TYPE option<string> VALUE {
-    LET $parts = string::split(string::lowercase(source ?? ""), "/");
+    LET $address = string::replace(string::lowercase(source ?? ""), <regex> "[?#].*$", "");
+    LET $parts = string::split($address, "/");
     RETURN IF array::slice($parts, 0, 3) = ["https:", "", "github.com"] AND $parts[4]
         THEN array::join(array::slice($parts, 0, 5), "/")
         ELSE NONE
