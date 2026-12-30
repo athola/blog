@@ -10,13 +10,13 @@ The site is a parts catalog. A printed catalog has a loud cover so you can find
 it on the shelf, and plain, dense pages so you can find things inside it. This
 site works the same way:
 
-- The yellow cover holds the name, search, and tabs. The white page sits inside.
+- The green cover holds the name, search, and tabs. The white page sits inside.
 - The home page is the catalog itself: departments with a picture for every item,
   and an index at the side that opens in place.
 - [`/archive`](../app/src/archive.rs) is one long list. Nothing is paged.
 
 Four sites shaped it. [McMaster-Carr](https://www.mcmaster.com) gave the order of
-things and the yellow book. [RockAuto](https://www.rockauto.com) gave the index
+things and the solid cover. [RockAuto](https://www.rockauto.com) gave the index
 with a box in front of everything that opens. PostHog gave the buttons that sink
 when pressed, and one thing to play with. A Hacker News
 [thread](https://news.ycombinator.com/item?id=47302553) was a reminder that
@@ -42,31 +42,36 @@ UPDATE_FIGURES=1 cargo test -p app figure
 
 | Token | Light | Dark | Use |
 |-------|-------|------|-----|
-| `cover` | `#ffc91f` | `#1d2f8f` | Around the page |
-| `cover-2` | `#e3a500` | `#14216a` | Tabs of the other pages |
-| `cover-ink` | `#14171f` | `#ffd94f` | Text on the cover |
-| `page` | `#ffffff` | `#0f1430` | The page |
-| `page-2` | `#eef0f4` | `#1a2145` | Notices, quotes, the turntable |
-| `line` | `#c3c8d2` | `#3b4577` | Frames of pictures, lines between rows |
-| `ink` | `#14171f` | `#edf0fb` | Text |
-| `ink-2` | `#535a68` | `#a9b1d3` | Dates, summaries, captions |
-| `link` | `#1b3fd6` | `#ffd94f` | Links, focus, the marked point |
-| `key` | `#ffc91f` | same | Buttons |
-| `key-edge` | `#14171f` | `#a87a00` | The side of a button |
-| `code` | `#14171f` | same | Code blocks |
+| `cover` | `#00694c` | `#0a3f30` | Around the page |
+| `cover-2` | `#004e38` | `#072c22` | Tabs of the other pages |
+| `cover-ink` | `#ffffff` | `#8ff0c4` | Text on the cover |
+| `page` | `#ffffff` | `#0a1613` | The page |
+| `page-2` | `#edf3ef` | `#13261f` | Notices, quotes, the turntable |
+| `line` | `#bfccc5` | `#365347` | Frames of pictures, lines between rows |
+| `ink` | `#10201a` | `#e8f3ee` | Text |
+| `ink-2` | `#4c5f56` | `#a0b8ad` | Dates, summaries, captions |
+| `link` | `#00744f` | `#8ff0c4` | Links, focus |
+| `mark` | `#d4500a` | `#ff9447` | The marked point of a figure |
+| `key` | `#ff9447` | same | Buttons |
+| `key-edge` | `#10201a` | `#a34a10` | The side of a button |
+| `code` | `#10201a` | same | Code blocks |
 
-Text needs a contrast of at least 4.5:1. Current ratios:
+The green is the enamel on workshop machines, and the orange is the color of the
+part you touch: buttons, and the point that shows a figure has turned. An earlier
+version had a yellow cover with blue links.
+
+Text needs a contrast of at least 4.5:1, and the marked point 3:1. Current ratios:
 
 | Text | On | Light | Dark |
 |------|----|-------|------|
-| `cover-ink` | `cover` | 11.6 | 8.2 |
-| `cover-ink` | `cover-2` | 8.2 | 10.5 |
-| `ink` | `page` | 17.9 | 15.9 |
-| `ink-2` | `page` | 6.9 | 8.5 |
-| `link` | `page` | 7.7 | 13.1 |
-| `ink` | `page-2` | 15.7 | 13.7 |
-| `ink-2` | `page-2` | 6.1 | 7.4 |
-| `link` | `page-2` | 6.7 | 11.3 |
+| `cover-ink` | `cover` | 6.7 | 8.7 |
+| `cover-ink` | `cover-2` | 9.8 | 11.1 |
+| `ink` | `page` | 16.9 | 16.3 |
+| `ink-2` | `page` | 6.8 | 8.8 |
+| `link` | `page` | 5.8 | 13.6 |
+| `ink` | `page-2` | 15.0 | 14.0 |
+| `ink-2` | `page-2` | 6.1 | 7.5 |
+| `link` | `page-2` | 5.2 | 11.6 |
 
 Both values of a color sit in one `light-dark()`. The theme switch only sets
 `color-scheme`, so the site follows the system until someone presses it.

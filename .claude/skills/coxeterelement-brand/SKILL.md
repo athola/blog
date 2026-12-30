@@ -13,16 +13,17 @@ classes are in `style/tailwind.css`. Read the class list there before adding one
 
 ```css
 /*                 light    dark */
---color-cover:     #ffc91f  #1d2f8f   /* around the page */
---color-cover-2:   #e3a500  #14216a   /* tabs of other pages */
---color-cover-ink: #14171f  #ffd94f
---color-page:      #ffffff  #0f1430
---color-page-2:    #eef0f4  #1a2145   /* notices, quotes */
---color-line:      #c3c8d2  #3b4577   /* picture frames, row lines */
---color-ink:       #14171f  #edf0fb
---color-ink-2:     #535a68  #a9b1d3   /* dates, summaries */
---color-link:      #1b3fd6  #ffd94f
---color-key:       #ffc91f  #ffc91f   /* buttons */
+--color-cover:     #00694c  #0a3f30   /* around the page */
+--color-cover-2:   #004e38  #072c22   /* tabs of other pages */
+--color-cover-ink: #ffffff  #8ff0c4
+--color-page:      #ffffff  #0a1613
+--color-page-2:    #edf3ef  #13261f   /* notices, quotes */
+--color-line:      #bfccc5  #365347   /* picture frames, row lines */
+--color-ink:       #10201a  #e8f3ee
+--color-ink-2:     #4c5f56  #a0b8ad   /* dates, summaries */
+--color-link:      #00744f  #8ff0c4
+--color-mark:      #d4500a  #ff9447   /* the marked point of a figure */
+--color-key:       #ff9447  #ff9447   /* buttons */
 ```
 
 Use tokens, never hex values, in components. Write a new token as one

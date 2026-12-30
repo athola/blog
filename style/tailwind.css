@@ -37,24 +37,25 @@
 
 /* Each pair is the light theme, then the dark one. */
 @theme static {
-    --color-cover: light-dark(#ffc91f, #1d2f8f);
-    --color-cover-2: light-dark(#e3a500, #14216a);
-    --color-cover-ink: light-dark(#14171f, #ffd94f);
+    --color-cover: light-dark(#00694c, #0a3f30);
+    --color-cover-2: light-dark(#004e38, #072c22);
+    --color-cover-ink: light-dark(#ffffff, #8ff0c4);
 
-    --color-page: light-dark(#ffffff, #0f1430);
-    --color-page-2: light-dark(#eef0f4, #1a2145);
-    --color-line: light-dark(#c3c8d2, #3b4577);
-    --color-ink: light-dark(#14171f, #edf0fb);
-    --color-ink-2: light-dark(#535a68, #a9b1d3);
-    --color-link: light-dark(#1b3fd6, #ffd94f);
-    --color-key-edge: light-dark(#14171f, #a87a00);
+    --color-page: light-dark(#ffffff, #0a1613);
+    --color-page-2: light-dark(#edf3ef, #13261f);
+    --color-line: light-dark(#bfccc5, #365347);
+    --color-ink: light-dark(#10201a, #e8f3ee);
+    --color-ink-2: light-dark(#4c5f56, #a0b8ad);
+    --color-link: light-dark(#00744f, #8ff0c4);
+    --color-mark: light-dark(#d4500a, #ff9447);
+    --color-key-edge: light-dark(#10201a, #a34a10);
 
     /* The same in both themes. */
-    --color-key: #ffc91f;
+    --color-key: #ff9447;
     --color-key-plain: #ffffff;
-    --color-key-ink: #14171f;
-    --color-code: #14171f;
-    --color-code-ink: #edf0fb;
+    --color-key-ink: #10201a;
+    --color-code: #10201a;
+    --color-code-ink: #e8f3ee;
 
     --font-head: "Archivo Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
     --font-sans: "Atkinson Hyperlegible Next", system-ui, sans-serif;
@@ -519,13 +520,13 @@
     .figure {
         display: block;
         width: 100%;
-        fill: var(--color-link);
+        fill: var(--color-mark);
         overflow: visible;
         stroke: var(--color-ink);
     }
 
     .figure .mark {
-        stroke: var(--color-link);
+        stroke: var(--color-mark);
         transition: transform 0.45s cubic-bezier(0.3, 1.5, 0.5, 1);
     }
 

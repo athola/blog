@@ -45,7 +45,7 @@ Visit `http://127.0.0.1:3007`. The database starts without posts.
 - **SurrealDB 3.x** for posts, projects and notes, with the schema under
   `migrations/`. The server reconnects by itself.
 - **Markdown with math**: KaTeX rendering for technical posts.
-- **A look of its own**: a parts catalog in a yellow cover, with root
+- **A look of its own**: a parts catalog in a green cover, with root
   system figures computed in Rust. See
   [`docs/design-decisions.md`](docs/design-decisions.md).
 - **Search and contact without JavaScript**: both are plain forms that

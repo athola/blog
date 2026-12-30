@@ -56,11 +56,11 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 .content("width=device-width, initial-scale=1"),
             meta()
                 .name("theme-color")
-                .content("#ffc91f")
+                .content("#00694c")
                 .attr("media", "(prefers-color-scheme: light)"),
             meta()
                 .name("theme-color")
-                .content("#1d2f8f")
+                .content("#0a3f30")
                 .attr("media", "(prefers-color-scheme: dark)"),
             link()
                 .rel("icon")
