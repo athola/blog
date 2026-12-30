@@ -169,6 +169,11 @@ try {
   chrome.removeAllListeners("exit");
   const stopped = new Promise((resolve) => chrome.on("exit", resolve));
   if (chrome.exitCode === null && chrome.kill()) await stopped;
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  } catch (error) {
+    // Chrome's helpers can outlive it and still write there.
+    console.error(`could not remove ${profile}: ${error.code}`);
+  }
 }
 process.exit();
