@@ -24,14 +24,21 @@ const X_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Longest text stored for one item, in characters.
 const MAX_CONTENT_CHARS: usize = 200;
 
-/// Reads an account and, for X, its key. Half of a pair is a mistake.
-fn x_account(env: &Env) -> Option<(String, String)> {
-    let [user_id, token] =
-        ["X_USER_ID", "X_BEARER_TOKEN"].map(|name| env(name).map(|value| value.trim().to_string()));
-    if user_id.is_some() != token.is_some() {
-        tracing::warn!("X activity is not synced. It needs both X_USER_ID and X_BEARER_TOKEN.");
+/// Whose X posts to store, and the key to read them. Half of the pair is a
+/// mistake, and so is a handle in place of the number.
+fn x_account(env: &Env) -> Option<(u64, String)> {
+    let (author, token) = (env("X_USER_ID"), env("X_BEARER_TOKEN"));
+    if author.is_none() && token.is_none() {
+        return None;
     }
-    user_id.zip(token)
+    let author = author.and_then(|author| author.trim().parse().ok());
+    let account = author.zip(token.map(|token| token.trim().to_string()));
+    if account.is_none() {
+        tracing::warn!(
+            "X activity is not synced. It needs X_USER_ID, which is a number, and X_BEARER_TOKEN."
+        );
+    }
+    account
 }
 
 /// Starts a background task for each configured source.
@@ -61,11 +68,11 @@ pub fn spawn(db: &Database) {
         });
     }
 
-    if let Some((user_id, token)) = x_account(&environment) {
+    if let Some((author, token)) = x_account(&environment) {
         let x = X {
             http,
             api: "https://api.x.com".to_string(),
-            user_id,
+            author,
             token,
         };
         tracing::info!("Syncing X activity");
@@ -434,7 +441,7 @@ impl GitHub {
 struct X {
     http: Client,
     api: String,
-    user_id: String,
+    author: u64,
     token: String,
 }
 
@@ -476,7 +483,7 @@ impl X {
 
         let response = self
             .http
-            .get(format!("{}/2/users/{}/tweets", self.api, self.user_id))
+            .get(format!("{}/2/users/{}/tweets", self.api, self.author))
             .query(&query)
             .bearer_auth(&self.token)
             .send()
@@ -756,7 +763,11 @@ mod tests {
         assert_eq!(x_account(&with(&[("X_USER_ID", "42")])), None);
         assert_eq!(
             x_account(&with(&[("X_USER_ID", " 42 "), ("X_BEARER_TOKEN", "t")])),
-            Some(("42".to_string(), "t".to_string()))
+            Some((42, "t".to_string()))
+        );
+        assert_eq!(
+            x_account(&with(&[("X_USER_ID", "@ada"), ("X_BEARER_TOKEN", "t")])),
+            None
         );
     }
 
@@ -791,7 +802,7 @@ mod tests {
         let mut x = X {
             http: Client::new(),
             api: url,
-            user_id: "42".to_string(),
+            author: 42,
             token: "secret".to_string(),
         };
         assert_eq!(x.sync(&db).await.unwrap(), 2);
