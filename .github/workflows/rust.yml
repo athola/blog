@@ -3,136 +3,69 @@ name: Rust (Optimized)
 on:
   push:
     branches: [ "master" ]
-    paths:
-      # Rust source code changes
+    paths: &paths
+      # Code
       - "**/*.rs"
       - "**/Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
-      # Build configuration changes
-      - "Makefile"
-      - "Makefile.toml"
-      - "Dockerfile"
-      # Deployment configuration changes
-      - ".do/**"
-      # Frontend assets and styling (affects build output)
-      - "style/**/*.css"
-      - "style/**/*.js"
-      - "public/**"
-      # Configuration files that affect builds
+      - ".cargo/**"
       - ".config/**"
-      - ".cargo/audit.toml"
-      # Exclude documentation changes from triggering CI
-      - "!**/*.md"
-      - "!LICENSE"
-      - "!docs/**"
-      - "!.github/**/*.md"
-      # Exclude non-essential configuration
-      - "!.gitleaksignore"
-      - "!.semgrep.yml"
+      # The server tests apply the migrations and serve the built assets
+      - "migrations/**"
+      - "style/**"
+      - "public/**"
+      - "scripts/install_surrealdb.sh"
+      # This workflow
+      - ".github/workflows/rust.yml"
+      - ".github/actions/**"
   pull_request:
-    types: [opened, synchronize]
+    types: [opened, synchronize, reopened]
     branches: [ "master" ]
-    paths:
-      # Rust source code changes
-      - "**/*.rs"
-      - "**/Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      # Build configuration changes
-      - "Makefile"
-      - "Makefile.toml"
-      - "Dockerfile"
-      # Deployment configuration changes
-      - ".do/**"
-      # Frontend assets and styling (affects build output)
-      - "style/**/*.css"
-      - "style/**/*.js"
-      - "public/**"
-      # Configuration files that affect builds
-      - ".config/**"
-      - ".cargo/audit.toml"
-      # Exclude documentation changes from triggering CI
-      - "!**/*.md"
-      - "!LICENSE"
-      - "!docs/**"
-      - "!.github/**/*.md"
-      # Exclude non-essential configuration
-      - "!.gitleaksignore"
-      - "!.semgrep.yml"
+    paths: *paths
 
 permissions:
   contents: read
 
+# RUSTFLAGS is left unset on purpose: it replaces the flags in .cargo/config.toml
 env:
-  # Reduced verbosity settings for CI
-  CARGO_TERM_COLOR: never  # Disable colors to reduce noise
+  CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
-  RUST_BACKTRACE: 0  # Disable backtraces unless explicitly needed
-  # Optimize for CI builds with limited retries
   CARGO_NET_RETRY: 3
-  CARGO_NET_TIMEOUT: 120
-  # Suppress verbose output
-  CARGO_QUIET: true  # Suppress cargo progress output
-  RUSTFLAGS: "-C target-cpu=native -C opt-level=3"
   RUSTDOCFLAGS: "-D warnings"
 
 jobs:
-  # Detect what type of changes were made to optimize CI strategy
+  # Skips the slow jobs that only a change to the code or its dependencies affects
   detect-changes:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
       rust-code: ${{ steps.changes.outputs.rust-code }}
-      frontend-assets: ${{ steps.changes.outputs.frontend-assets }}
-      config-files: ${{ steps.changes.outputs.config-files }}
-      test-profiles: ${{ steps.strategy.outputs.profiles }}
+      test-profiles: ${{ steps.changes.outputs.test-profiles }}
     steps:
     - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       with:
         fetch-depth: 0
-    
+
     - name: Detect changed files
       id: changes
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
       run: |
-        set -euo pipefail
-        
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-        else
-          BASE_SHA="${{ github.event.before }}"
+        rust_code=false
+        test_profiles='["dev"]'
+
+        changed_files=$(git diff --name-only "$BASE_SHA" HEAD)
+        if [ "$GITHUB_EVENT_NAME" = "push" ] ||
+          grep -qE '\.(rs|toml)$|(^|/)Cargo\.lock$|^\.github/' <<<"$changed_files"; then
+          rust_code=true
+          test_profiles='["dev", "release"]'
         fi
-        
-        CHANGED_FILES=$(git diff --name-only $BASE_SHA HEAD || echo "")
-        
-        echo "rust-code=false" >> $GITHUB_OUTPUT
-        echo "frontend-assets=false" >> $GITHUB_OUTPUT  
-        echo "config-files=false" >> $GITHUB_OUTPUT
-        
-        if echo "$CHANGED_FILES" | grep -q '\.\(rs\|toml\)$'; then
-          echo "rust-code=true" >> $GITHUB_OUTPUT
-        fi
-        
-        if echo "$CHANGED_FILES" | grep -q 'style/\|public/'; then
-          echo "frontend-assets=true" >> $GITHUB_OUTPUT
-        fi
-        
-        if echo "$CHANGED_FILES" | grep -q 'Makefile\|Dockerfile\|\.config/'; then
-          echo "config-files=true" >> $GITHUB_OUTPUT
-        fi
-    
-    - name: Determine test strategy
-      id: strategy
-      run: |
-        PROFILES='["dev"]'
-        
-        if [ "${{ steps.changes.outputs.rust-code }}" = "true" ] || \
-           [ "${{ github.event_name }}" = "push" ] || \
-           [ "${{ github.event.pull_request.author_association }}" = "FIRST_TIME_CONTRIBUTOR" ]; then
-          PROFILES='["dev", "release"]'
-        fi
-        
-        echo "profiles=$PROFILES" >> $GITHUB_OUTPUT
+
+        {
+          echo "rust-code=$rust_code"
+          echo "test-profiles=$test_profiles"
+        } >> "$GITHUB_OUTPUT"
 
   test:
     runs-on: ubuntu-latest
@@ -143,347 +76,117 @@ jobs:
         profile: ${{ fromJson(needs.detect-changes.outputs.test-profiles) }}
       fail-fast: false
     env:
-      # Override global RUSTFLAGS to avoid SIGILL errors
-      RUSTFLAGS: "-C opt-level=2"
-      RUSTDOCFLAGS: "-D warnings"
       # Limit parallel linker jobs to avoid memory pressure
       CARGO_BUILD_JOBS: 2
     steps:
-    - name: Free disk space
-      run: |
-        echo "Disk space before cleanup:"
-        df -h /
-        # Remove unnecessary tools to free space
-        sudo rm -rf /usr/share/dotnet
-        sudo rm -rf /usr/local/lib/android
-        sudo rm -rf /opt/ghc
-        sudo rm -rf /opt/hostedtoolcache/CodeQL
-        echo "Disk space after cleanup:"
-        df -h /
-
     - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-    - uses: dtolnay/rust-toolchain@55d80eb3c5a4228eec5390a083c092095115c6f1 # nightly
-
-    # More aggressive dependency caching
-    - name: Cache cargo registry
-      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+    - uses: ./.github/actions/setup-rust
       with:
-        path: |
-          ~/.cargo/registry/index/
-          ~/.cargo/registry/cache/
-          ~/.cargo/git/db/
-        key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+        cache-key: test-${{ matrix.profile }}
+        large-build: "true"
+    - uses: ./.github/actions/install-surrealdb
 
-    - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
-      with:
-        shared-key: "test-mold-${{ matrix.profile }}"
-        cache-targets: "true"
-        cache-on-failure: "true"
-        save-if: ${{ github.ref == 'refs/heads/master' }}
-        workspaces: "."
-        cache-all-crates: "true"
-
-    - name: Cache SurrealDB CLI
-      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-      with:
-        path: ~/.surrealdb
-        key: surrealdb-cli-${{ runner.os }}-v3.1.5
-
-    - name: Version
-      run: cargo --version 2>/dev/null || echo "Cargo version check failed"
-
-    - name: Setup swap space
+    # The server tests need these to check the hashed file names pages link to
+    - name: Build the frontend assets
+      if: matrix.profile == 'dev'
+      env:
+        VERSION: 0.3.2
+        SHA256: b2c95fd0abcc1028b0e12e6d41ff4bfa9bae107453d20cf72bdce53f6b299932
       run: |
-        if [ -f /swapfile ]; then
-          echo "Swapfile already exists, skipping creation"
-        else
-          sudo fallocate -l 8G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-        fi
-        sudo swapon /swapfile 2>/dev/null || echo "Swap already enabled"
-        echo "Swap status: $(swapon --show)"
-        free -h
-
-    - name: Install mold linker
-      run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y -qq mold clang
-        echo "Mold version: $(mold --version)"
-        which mold
-
-    - name: Configure cargo to use mold
-      run: |
-        mkdir -p .cargo
-        cat >> .cargo/config.toml << 'EOF'
-        [target.x86_64-unknown-linux-gnu]
-        linker = "clang"
-        rustflags = ["-C", "link-arg=-fuse-ld=mold"]
-        EOF
-        cat .cargo/config.toml
-
-    - name: Install SurrealDB
-      timeout-minutes: 5
-      run: |
-        set -euo pipefail
-
-        if [ ! -f "$HOME/.surrealdb/surreal" ]; then
-          SURREAL_VERSION="v3.1.5"
-          SURREAL_URL="https://github.com/surrealdb/surrealdb/releases/download/${SURREAL_VERSION}/surreal-${SURREAL_VERSION}.linux-amd64.tgz"
-
-          mkdir -p "$HOME/.surrealdb"
-          cd "$HOME/.surrealdb"
-          timeout 120 curl -sSL "$SURREAL_URL" -o surreal.tgz
-          tar -xzf surreal.tgz
-          chmod +x surreal
-          rm surreal.tgz
-        fi
-        echo "$HOME/.surrealdb" >> $GITHUB_PATH
+        name=cargo-leptos-x86_64-unknown-linux-musl
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+          "https://github.com/leptos-rs/cargo-leptos/releases/download/v${VERSION}/${name}.tar.gz"
+        echo "${SHA256}  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check
+        tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+        PATH="$RUNNER_TEMP/$name:$PATH" cargo leptos build --frontend-only
 
     # No separate build step: each cargo command here selects different features,
     # so another one compiles SurrealDB again, which takes 10 to 15 minutes.
-    - name: Build and test
-      timeout-minutes: 45
+    - name: Build and test (dev)
+      if: matrix.profile == 'dev'
+      env:
+        # Fails the tests of the built assets instead of skipping them
+        REQUIRE_SITE_BUILD: 1
       run: |
-        echo " Testing (profile: ${{ matrix.profile }})..."
-        if [ "${{ matrix.profile }}" = "dev" ]; then
-          echo "SurrealDB version: $(surreal --version 2>/dev/null || echo "unknown")"
-          # Separate from the workspace: frontend's hydrate feature breaks the server binary
-          cargo test --workspace --exclude server --no-fail-fast -- --test-threads=4
-          cargo test -p server --no-fail-fast -- --test-threads=4
-        else
-          cargo test --profile server --no-fail-fast -p app -p server -p markdown --lib --bins
-          cargo test --profile server --no-fail-fast --test migration_core_tests
-        fi
-        echo " Tests completed"
+        # Separate from the workspace: frontend's hydrate feature breaks the server binary
+        cargo test --workspace --exclude server --no-fail-fast -- --test-threads=4
+        cargo test -p server --no-fail-fast -- --test-threads=4
 
+    - name: Build and test (release)
+      if: matrix.profile == 'release'
+      run: |
+        cargo test --profile server --no-fail-fast -p app -p server -p markdown --lib --bins
+        cargo test --profile server --no-fail-fast --test migration_core_tests
+
+  # Leaves out the server integration tests: they stop the server with a kill
+  # signal, and a killed process writes no coverage data.
   coverage:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     needs: detect-changes
-    if: needs.detect-changes.outputs.rust-code == 'true' || github.event_name == 'push'
+    if: needs.detect-changes.outputs.rust-code == 'true'
     env:
-      # Override global RUSTFLAGS to avoid SIGILL errors in CI
-      RUSTFLAGS: ""
-      RUSTDOCFLAGS: "-D warnings"
-      # Disable incremental compilation which can cause issues with llvm-cov
-      CARGO_INCREMENTAL: 0
-      LLVM_PROFILE_FILE: "target/llvm-cov-target/%p-%m.profraw"
       # Limit parallel linker jobs to avoid memory pressure
       CARGO_BUILD_JOBS: 2
     steps:
-    - name: Free disk space
-      run: |
-        echo "Disk space before cleanup:"
-        df -h /
-        # Remove unnecessary tools to free space
-        sudo rm -rf /usr/share/dotnet
-        sudo rm -rf /usr/local/lib/android
-        sudo rm -rf /opt/ghc
-        sudo rm -rf /opt/hostedtoolcache/CodeQL
-        echo "Disk space after cleanup:"
-        df -h /
-
     - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-    - uses: dtolnay/rust-toolchain@55d80eb3c5a4228eec5390a083c092095115c6f1 # nightly
+    - uses: ./.github/actions/setup-rust
       with:
-        components: llvm-tools-preview
-
-    # Reuse registry cache from test job
-    - name: Cache cargo registry
-      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-      with:
-        path: |
-          ~/.cargo/registry/index/
-          ~/.cargo/registry/cache/
-          ~/.cargo/git/db/
-        key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
-    - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
-      with:
-        shared-key: "coverage-mold"
-        cache-targets: "true"
-        cache-on-failure: "true"
-        save-if: ${{ github.ref == 'refs/heads/master' }}
-        workspaces: "."
-        cache-all-crates: "true"
-
-    - name: Cache SurrealDB CLI
-      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-      with:
-        path: ~/.surrealdb
-        key: surrealdb-cli-${{ runner.os }}-v3.1.5
-
-    - name: Setup swap space
-      run: |
-        if [ -f /swapfile ]; then
-          echo "Swapfile already exists, skipping creation"
-        else
-          sudo fallocate -l 8G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-        fi
-        sudo swapon /swapfile 2>/dev/null || echo "Swap already enabled"
-        echo "Swap status: $(swapon --show)"
-        free -h
-
-    - name: Install mold linker
-      run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y -qq mold clang
-        echo "Mold version: $(mold --version)"
-        which mold
-
-    - name: Configure cargo to use mold
-      run: |
-        mkdir -p .cargo
-        cat >> .cargo/config.toml << 'EOF'
-        [target.x86_64-unknown-linux-gnu]
-        linker = "clang"
-        rustflags = ["-C", "link-arg=-fuse-ld=mold"]
-        EOF
-        cat .cargo/config.toml
-
-    - name: Install SurrealDB
-      timeout-minutes: 5
-      run: |
-        set -euo pipefail
-
-        if [ ! -f "$HOME/.surrealdb/surreal" ]; then
-          SURREAL_VERSION="v3.1.5"
-          SURREAL_URL="https://github.com/surrealdb/surrealdb/releases/download/${SURREAL_VERSION}/surreal-${SURREAL_VERSION}.linux-amd64.tgz"
-
-          mkdir -p "$HOME/.surrealdb"
-          cd "$HOME/.surrealdb"
-          timeout 120 curl -sSL "$SURREAL_URL" -o surreal.tgz
-          tar -xzf surreal.tgz
-          chmod +x surreal
-          rm surreal.tgz
-        fi
-        echo "$HOME/.surrealdb" >> $GITHUB_PATH
+        cache-key: coverage
+        large-build: "true"
 
     - name: Install test tools
-      run: |
-        echo " Installing test tools..."
-        cargo install --locked cargo-nextest cargo-llvm-cov --quiet 2>/dev/null || cargo install --locked cargo-nextest cargo-llvm-cov
-
-    - name: Create test results directory
-      run: mkdir -p test-results/coverage
-
-    - name: Clean previous build artifacts
-      run: |
-        echo " Cleaning previous build artifacts to ensure fresh compilation with safe flags..."
-        cargo clean
+      run: cargo install --locked --quiet cargo-nextest cargo-llvm-cov
 
     - name: Run test coverage
-      timeout-minutes: 30
       run: |
-        echo "Running coverage analysis with safe compiler flags..."
+        mkdir -p test-results/coverage
         cargo llvm-cov nextest --workspace --lcov --output-path test-results/coverage/lcov.info
+        cargo llvm-cov report --html --output-dir test-results/coverage
 
-    - name: Generate HTML coverage report
-      run: |
-        echo " Generating HTML coverage report..."
-        cargo llvm-cov report --html --output-dir test-results/coverage/html
-    
     - name: Upload coverage reports
       uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
       with:
         name: coverage-reports
-        path: |
-          test-results/coverage/
+        path: test-results/coverage/
         retention-days: 7
-    
+
     - name: Upload coverage to Codecov
-      if: github.event_name == 'push' || github.event_name == 'pull_request'
       uses: codecov/codecov-action@4fe8c5f003fae66aa5ebb77cfd3e7bfbbda0b6b0 # v3.1.5
       with:
         file: test-results/coverage/lcov.info
         flags: unittests
         name: codecov-umbrella
         fail_ci_if_error: false
-        verbose: false  # Disable verbose codecov output
 
   clippy:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     needs: detect-changes
-    if: needs.detect-changes.outputs.rust-code == 'true' || needs.detect-changes.outputs.config-files == 'true' || github.event_name == 'push'
+    if: needs.detect-changes.outputs.rust-code == 'true'
     steps:
     - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-    - uses: dtolnay/rust-toolchain@55d80eb3c5a4228eec5390a083c092095115c6f1 # nightly
+    - uses: ./.github/actions/setup-rust
       with:
-        components: clippy
-    
-    # Reuse registry cache from test job
-    - name: Cache cargo registry
-      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-      with:
-        path: |
-          ~/.cargo/registry/index/
-          ~/.cargo/registry/cache/
-          ~/.cargo/git/db/
-        key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+        cache-key: clippy
 
-    - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
-      with:
-        shared-key: "clippy"
-        cache-targets: "true"
-        cache-on-failure: "true"
-        save-if: ${{ github.ref == 'refs/heads/master' }}
-        workspaces: "."
-        cache-all-crates: "true"
-    
+    - name: Check formatting
+      run: cargo fmt --all -- --check
+
     - name: Run clippy
-      run: |
-        echo "Running clippy analysis..."
-        cargo clippy --all-targets --all-features -- -D warnings
-
-    - name: Security audit
-      timeout-minutes: 5
-      run: |
-        echo "Running security audit..."
-        cargo install --locked cargo-audit --quiet 2>/dev/null || cargo install --locked cargo-audit
-        cargo audit --deny warnings || echo "Security audit found issues"
-
-    - name: Check for unused dependencies
-      timeout-minutes: 20
-      run: |
-        echo " Checking for unused dependencies..."
-        cargo install --locked cargo-udeps --quiet 2>/dev/null || cargo install --locked cargo-udeps
-        cargo +nightly udeps --all-targets || echo " Unused dependencies found"
-
-    - name: Install WASM target
-      run: rustup target add wasm32-unknown-unknown
+      run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
     - name: Build WASM bundle
-      timeout-minutes: 10
-      env:
-        RUSTFLAGS: "-C opt-level=z --cfg getrandom_backend=\"wasm_js\""  # Override global RUSTFLAGS for WASM (remove target-cpu=native, add getrandom backend)
-      run: |
-        echo " Building WASM bundle for size check..."
-        cargo build -p frontend --target wasm32-unknown-unknown --profile wasm-release --quiet
-        echo " WASM build completed"
+      run: cargo build -p frontend --target wasm32-unknown-unknown --profile wasm-release --quiet
 
+    # It was 6.43 MB when the limit was set. Raise the limit only for a reason.
     - name: WASM size check
-      timeout-minutes: 2
+      env:
+        LIMIT_MB: 7
       run: |
-        set -euo pipefail
-        echo " Checking WASM bundle size..."
-
-        WASM_FILE=$(find target/wasm32-unknown-unknown/wasm-release -name "*.wasm" -type f | head -1 || echo "")
-
-        if [ -n "$WASM_FILE" ] && [ -f "$WASM_FILE" ]; then
-          WASM_SIZE=$(stat -c%s "$WASM_FILE")
-          WASM_SIZE_MB=$(echo "scale=2; $WASM_SIZE / 1048576" | bc)
-          echo "WASM bundle: $WASM_FILE ($WASM_SIZE bytes / ${WASM_SIZE_MB}MB)"
-
-          if [ "$WASM_SIZE" -gt 5242880 ]; then
-            echo "::warning::WASM bundle is larger than 5MB (${WASM_SIZE_MB}MB)"
-          else
-            echo " WASM bundle size is acceptable (${WASM_SIZE_MB}MB)"
-          fi
-        else
-          echo "::error::WASM build failed - no WASM files found"
+        size=$(stat -c %s target/wasm32-unknown-unknown/wasm-release/frontend.wasm)
+        echo "WASM bundle: $size bytes, limit $LIMIT_MB MB"
+        if [ "$size" -gt $((LIMIT_MB * 1048576)) ]; then
+          echo "::error::The WASM bundle is $size bytes, over the limit of $LIMIT_MB MB"
           exit 1
         fi

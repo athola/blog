@@ -1,92 +1,52 @@
 #!/usr/bin/env bash
+# Checks that the CI image test gives the server the settings it needs in
+# production, so a missing one shows up here and not 20 minutes into the build.
+#
+# Usage: scripts/validate_ci_env.sh [TEST_SCRIPT [DOCKERFILE]]
 set -euo pipefail
 
-# Validate CI workflow environment variables
-# Ensures production container tests include all required env vars
-# This catches missing env vars before they break CI
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+test_script=${1:-scripts/test_image.sh}
+dockerfile=${2:-Dockerfile}
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-echo "[validate-ci-env]: Checking CI workflow production environment variables..."
-
-WORKFLOW_FILE=".github/workflows/docker-build-test.yml"
-
-if [ ! -f "$WORKFLOW_FILE" ]; then
-    echo -e "${YELLOW}Warning: $WORKFLOW_FILE not found${NC}"
-    echo "Skipping CI env validation..."
-    exit 0
-fi
-
-# Required environment variables for production mode
-# These must be present when RUST_ENV=production is set
-REQUIRED_PRODUCTION_VARS=(
-    "SURREAL_NS"
-    "SURREAL_DB"
-    "LEPTOS_SITE_ADDR"
-    "SMTP_HOST"
-    "SMTP_USER"
-    "SMTP_PASSWORD"
+# Keep in step with check() in server/src/config.rs.
+required=(RUST_ENV SURREAL_NS SURREAL_DB)
+credentials=(
+    "SURREAL_ROOT_USER SURREAL_ROOT_PASS"
+    "SURREAL_NAMESPACE_USER SURREAL_NAMESPACE_PASS"
+    "SURREAL_USERNAME SURREAL_PASSWORD"
 )
 
-# At least one set of database credentials must be present
-DB_CRED_SETS=(
-    "SURREAL_ROOT_USER:SURREAL_ROOT_PASS"
-    "SURREAL_NAMESPACE_USER:SURREAL_NAMESPACE_PASS"
-    "SURREAL_USERNAME:SURREAL_PASSWORD"
+# Only `-e NAME=` options of docker run and ENV lines reach the server.
+provided=$(
+    sed -nE 's/^ *-e ([A-Z_]+)=.*/\1/p' "$test_script"
+    sed -nE 's/^ENV ([A-Z_]+)=.*/\1/p' "$dockerfile"
 )
 
-ERRORS=0
-
-# Check if production mode is used in docker run commands
-if grep -q "RUST_ENV=production" "$WORKFLOW_FILE"; then
-    echo "[validate-ci-env]: Found RUST_ENV=production in workflow"
-
-    # Extract the docker run block (simplified check)
-    # Look for env vars being passed to docker run
-    DOCKER_RUN_SECTION=$(grep -A 50 "docker run" "$WORKFLOW_FILE" | head -60)
-
-    # Check each required variable
-    for var in "${REQUIRED_PRODUCTION_VARS[@]}"; do
-        # Check for -e VAR= or -e "$VAR" pattern
-        if ! echo "$DOCKER_RUN_SECTION" | grep -qE "(${var}=|-e.*\\\$.*${var}|TEST_${var})"; then
-            echo -e "${RED}Error: Missing required production env var: $var${NC}"
-            ERRORS=$((ERRORS + 1))
-        fi
+has() {
+    local name
+    for name in "$@"; do
+        grep -qx "$name" <<<"$provided" || return 1
     done
+}
 
-    # Check for at least one set of database credentials
-    HAS_DB_CREDS=0
-    for cred_pair in "${DB_CRED_SETS[@]}"; do
-        USER_VAR="${cred_pair%%:*}"
-        PASS_VAR="${cred_pair##*:}"
-
-        if echo "$DOCKER_RUN_SECTION" | grep -qE "(${USER_VAR}|TEST_${USER_VAR})" && \
-           echo "$DOCKER_RUN_SECTION" | grep -qE "(${PASS_VAR}|TEST_${PASS_VAR})"; then
-            HAS_DB_CREDS=1
-            break
-        fi
-    done
-
-    if [ $HAS_DB_CREDS -eq 0 ]; then
-        echo -e "${RED}Error: No database credentials found in docker run command${NC}"
-        echo "       Need one of: ROOT_USER/PASS, NAMESPACE_USER/PASS, or USERNAME/PASSWORD"
-        ERRORS=$((ERRORS + 1))
+errors=0
+for name in "${required[@]}"; do
+    if ! has "$name"; then
+        echo "error: $name is set in neither $test_script nor $dockerfile" >&2
+        errors=1
     fi
-else
-    echo "[validate-ci-env]: No RUST_ENV=production found in workflow (development mode)"
+done
+
+found=0
+for pair in "${credentials[@]}"; do
+    # shellcheck disable=SC2086 # each entry holds two names
+    if has $pair; then found=1; fi
+done
+if [ "$found" -eq 0 ]; then
+    echo "error: $test_script passes no complete pair of database credentials" >&2
+    errors=1
 fi
 
-if [ $ERRORS -gt 0 ]; then
-    echo ""
-    echo -e "${RED}[validate-ci-env]: Found $ERRORS error(s)${NC}"
-    echo "Production container tests must include all required env vars."
-    echo "See server/src/security.rs validate_production_env() for requirements."
-    exit 1
-fi
-
-echo -e "${GREEN}[validate-ci-env]: All production environment variables present${NC}"
-exit 0
+[ "$errors" -eq 0 ] || exit 1
+echo "[validate-ci-env]: the image test sets every setting production needs"

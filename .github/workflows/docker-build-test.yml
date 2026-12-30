@@ -1,392 +1,134 @@
 name: Docker Build Test
-permissions:
-  contents: read
-  packages: read
-  security-events: write
 
-# Run on PR creation, PR sync, and pushes to main branches
 on:
   pull_request:
-    paths:
+    paths: &paths
       - 'Dockerfile'
+      - '.dockerignore'
       - 'Cargo.lock'
       - 'Cargo.toml'
       - 'rust-toolchain.toml'
       - 'app/**'
       - 'frontend/**'
+      - 'markdown/**'
       - 'server/**'
       - 'shared_utils/**'
       - 'style/**'
       - 'public/**'
-      - '.do/**'  # DigitalOcean deployment config
+      - 'migrations/**'
+      - 'scripts/**'
+      - '.do/**'
+      - '.github/workflows/docker-build-test.yml'
   push:
-    branches:
-      - master
-      - main
-      - develop
-    paths:
-      - 'Dockerfile'
-      - 'Cargo.lock'
-      - 'Cargo.toml'
-      - 'rust-toolchain.toml'
-      - 'app/**'
-      - 'frontend/**'
-      - 'server/**'
-      - 'shared_utils/**'
-      - 'style/**'
-      - 'public/**'
-      - '.do/**'  # DigitalOcean deployment config
+    branches: [ "master" ]
+    paths: *paths
 
-# Cancel any in-progress workflow runs for the same PR
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
-
 jobs:
-  # Lint and validate Dockerfile
   dockerfile-lint:
     name: Lint Dockerfile
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
-      - name: Run Hadolint Dockerfile linter
+      - name: Run Hadolint
+        env:
+          VERSION: 2.18.0
+          SHA256: 5b4c1223c8490760ac79cc6993233a265c6f939ebd76c6abe86b4780b4753c68
         run: |
-          wget -qO hadolint https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64
-          chmod +x hadolint
-          ./hadolint --failure-threshold error --ignore DL3008 --ignore DL3009 --ignore DL3013 Dockerfile
+          hadolint="$RUNNER_TEMP/hadolint"
+          curl -fsSL --retry 3 -o "$hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/v${VERSION}/hadolint-linux-x86_64"
+          echo "${SHA256}  $hadolint" | sha256sum --check
+          chmod +x "$hadolint"
+          # DL3008: Ubuntu removes old package versions, so pinned ones stop installing
+          "$hadolint" --failure-threshold warning --ignore DL3008 Dockerfile
 
-  # Security scan for Dockerfile
   dockerfile-security:
     name: Security Scan Dockerfile
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
-      - name: Run Trivy vulnerability scanner
+      - name: Run Trivy configuration scan
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           scan-type: 'config'
           scan-ref: '.'
           format: 'sarif'
           output: 'trivy-results.sarif'
+          severity: 'HIGH,CRITICAL'
+          limit-severities-for-sarif: true
+          exit-code: '1'
 
       - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
         if: always()
         with:
           sarif_file: 'trivy-results.sarif'
 
-  # Build Docker image (single platform for CI speed)
-  docker-build:
-    name: Build Docker Image
+  # Builds the image and runs it as App Platform does
+  docker-build-production:
+    name: Build and Test Production Image
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     needs: [dockerfile-lint, dockerfile-security]
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=ref,event=branch
-            type=ref,event=pr
-            type=sha,prefix={{branch}}-
-          flavor: |
-            latest=false
-
-      - name: Build and test Docker image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          platforms: linux/amd64
-          push: false
-          load: false
-          tags: test-image:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          # Build args for DigitalOcean compatibility
-          build-args: |
-            RUST_LOG=info
-            LEPTOS_SITE_ADDR=0.0.0.0:8080
-
-      # Verify the build completed successfully
-      - name: Verify build
-        run: |
-          echo "Docker build completed successfully"
-          echo "Image ID: test-image:latest"
-
-  # Build for production simulation
-  docker-build-production:
-    name: Build Production Docker Image
-    runs-on: ubuntu-latest
-    needs: docker-build
-    if: github.event_name == 'pull_request'
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Build production image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: .
           platforms: linux/amd64
-          push: false
           load: true
           tags: production-test:latest
-          target: runner
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Caches from a pull request cannot be read by any other, so only master saves
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
 
-      - name: Start SurrealDB for testing
-        run: |
-          # Start SurrealDB with an in-memory store for testing. The `file://`
-          # scheme was removed in SurrealDB 3.x (use `rocksdb://`/`surrealkv://`),
-          # and this throwaway test DB needs no persistence, so `memory` is both
-          # correct and avoids volume permission issues under the non-root image.
-          docker run -d --name surrealdb-test \
-            -p 8000:8000 \
-            surrealdb/surrealdb:v3.1.5 \
-            start --log info --user root --pass root --bind 0.0.0.0:8000 memory
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
 
-          # Wait for SurrealDB to be ready. Fail loudly if it never comes up so
-          # a startup regression is reported here instead of surfacing later as a
-          # confusing "cannot link to a non running container" error.
-          for i in {1..30}; do
-            if curl -s http://localhost:8000/health >/dev/null 2>&1; then
-              echo "SurrealDB is ready"
-              sleep 5  # Give extra time for full initialization
-              break
-            fi
-            if [ "$i" -eq 30 ]; then
-              echo "SurrealDB failed to become ready within 30s"
-              docker logs surrealdb-test || true
-              exit 1
-            fi
-            sleep 1
-          done
+      - name: Test the image
+        run: ./scripts/test_image.sh production-test:latest
 
-      - name: Extract run_command from app.yaml
-        id: extract-cmd
-        run: |
-          # Extract run_command exactly as DigitalOcean will use it
-          RUN_CMD=$(grep "run_command:" .do/app.yaml | sed 's/.*run_command:\s*//' | tr -d '"' | tr -d "'")
-          echo "run_command=$RUN_CMD" >> "$GITHUB_OUTPUT"
-          echo "Extracted run_command: $RUN_CMD"
-
-      - name: Test production image with run_command
-        env:
-          TEST_RUST_LOG: info
-          TEST_LEPTOS_SITE_ADDR: 0.0.0.0:8080
-          TEST_LEPTOS_SITE_ROOT: site
-          TEST_SURREAL_PROTOCOL: http
-          TEST_SURREAL_HOST: surrealdb:8000
-          TEST_SURREAL_NS: test
-          TEST_SURREAL_DB: test
-          TEST_SURREAL_ROOT_USER: root
-          TEST_SURREAL_ROOT_PASS: root
-          # SMTP configuration required in production mode
-          TEST_SMTP_HOST: smtp.test.local
-          TEST_SMTP_USER: test@test.local
-          TEST_SMTP_PASSWORD: testpassword123
-          # Use extracted run_command - this simulates what DigitalOcean does
-          RUN_COMMAND: ${{ steps.extract-cmd.outputs.run_command }}
-        run: |
-          echo "Testing with run_command: $RUN_COMMAND"
-          echo "This simulates exactly what DigitalOcean App Platform will execute"
-
-          # Start container using run_command from app.yaml (NOT Docker CMD)
-          # This catches the exact error we saw: "no default process a command is required"
-          docker run -d --name test-container -p 8080:8080 \
-            --link surrealdb-test:surrealdb \
-            -e RUST_LOG="$TEST_RUST_LOG" \
-            -e LEPTOS_SITE_ADDR="$TEST_LEPTOS_SITE_ADDR" \
-            -e LEPTOS_SITE_ROOT="$TEST_LEPTOS_SITE_ROOT" \
-            -e LEPTOS_HASH_FILES=true \
-            -e RUST_ENV=production \
-            -e SURREAL_PROTOCOL="$TEST_SURREAL_PROTOCOL" \
-            -e SURREAL_HOST="$TEST_SURREAL_HOST" \
-            -e SURREAL_NS="$TEST_SURREAL_NS" \
-            -e SURREAL_DB="$TEST_SURREAL_DB" \
-            -e SURREAL_ROOT_USER="$TEST_SURREAL_ROOT_USER" \
-            -e SURREAL_ROOT_PASS="$TEST_SURREAL_ROOT_PASS" \
-            -e SMTP_HOST="$TEST_SMTP_HOST" \
-            -e SMTP_USER="$TEST_SMTP_USER" \
-            -e SMTP_PASSWORD="$TEST_SMTP_PASSWORD" \
-            production-test:latest \
-            $RUN_COMMAND
-
-          # Wait for container to start
-          sleep 30
-
-          # Check if container is running
-          if ! docker ps | grep test-container; then
-            echo " Container failed to start with run_command: $RUN_COMMAND"
-            echo "This is the EXACT error DigitalOcean would hit!"
-            docker logs test-container
-            exit 1
-          fi
-          echo " Container started successfully with run_command"
-
-          # Health check on /health endpoint (same as app.yaml health_check)
-          echo "Testing /health endpoint..."
-          for i in {1..10}; do
-            if curl -sf http://localhost:8080/health; then
-              echo ""
-              echo " Health check passed"
-              break
-            fi
-            if [ "$i" -eq 10 ]; then
-              echo " Health check failed after 10 attempts"
-              docker logs test-container
-              exit 1
-            fi
-            sleep 3
-          done
-
-          # Also verify root path works
-          curl -f http://localhost:8080/ || (
-            echo " Site root not accessible"
-            docker logs test-container
-            exit 1
-          )
-          echo " Site root accessible"
-
-      - name: Cleanup test containers
-        if: always()
-        run: |
-          # Cleanup containers even if test fails
-          docker stop test-container 2>/dev/null || true
-          docker rm test-container 2>/dev/null || true
-          docker stop surrealdb-test 2>/dev/null || true
-          docker rm surrealdb-test 2>/dev/null || true
-
-  # Deploy test (only on PR to main/master)
-  deploy-test:
-    name: Test DigitalOcean Compatibility
+  app-spec:
+    name: Validate App Platform Spec
     runs-on: ubuntu-latest
-    needs: [docker-build-production]
-    if: github.event_name == 'pull_request' && (github.base_ref == 'master' || github.base_ref == 'main')
+    timeout-minutes: 5
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
-      - name: Validate DigitalOcean app.yaml
+      - name: Validate .do/app.yaml
         run: |
-          # Check if app.yaml exists and is valid YAML
-          if [ ! -f ".do/app.yaml" ]; then
-            echo " DigitalOcean app.yaml not found"
-            exit 1
-          fi
+          python3 - <<'PY'
+          import sys, yaml
 
-          # Validate YAML syntax
-          python3 -c "import yaml; yaml.safe_load(open('.do/app.yaml'))"
-
-          # Check for required fields
-          if ! grep -q "dockerfile_path: Dockerfile" .do/app.yaml; then
-            echo " Dockerfile not configured in app.yaml"
-            exit 1
-          fi
-
-          # CRITICAL: Check run_command is present (DigitalOcean ignores Docker CMD)
-          if ! grep -q "run_command:" .do/app.yaml; then
-            echo " CRITICAL: run_command missing in app.yaml!"
-            echo "DigitalOcean App Platform ignores Docker CMD and requires explicit run_command"
-            exit 1
-          fi
-          echo " run_command found in app.yaml"
-
-          # Extract and validate run_command matches what's in Dockerfile
-          RUN_CMD=$(grep "run_command:" .do/app.yaml | sed 's/.*run_command:\s*//' | tr -d '"' | tr -d "'")
-          DOCKER_CMD=$(grep "^CMD" Dockerfile | sed 's/CMD \["\(.*\)"\]/\1/' | tr -d '"' | tr ',' ' ')
-          echo "app.yaml run_command: $RUN_CMD"
-          echo "Dockerfile CMD: $DOCKER_CMD"
-
-          # Warn if they don't match (not fatal, but important to know)
-          if [ "$RUN_CMD" != "$DOCKER_CMD" ]; then
-            echo " Warning: run_command differs from Dockerfile CMD"
-            echo "   This is OK if intentional, but verify both work"
-          fi
-
-      - name: Check Dockerfile DigitalOcean compatibility
-        run: |
-          # Verify Dockerfile follows DigitalOcean best practices
-          echo "Checking Dockerfile for DigitalOcean compatibility..."
-
-          # Check for non-root user
-          if ! grep -q "USER appuser" Dockerfile; then
-            echo "Warning: Dockerfile should run as non-root user"
-          fi
-
-          # Check for health check
-          if ! grep -q "HEALTHCHECK" Dockerfile; then
-            echo "Warning: Dockerfile should include HEALTHCHECK"
-          fi
-
-          # Check exposed port
-          if ! grep -q "EXPOSE 8080" Dockerfile; then
-            echo "Warning: Dockerfile should expose port 8080 for DigitalOcean"
-          fi
-
-          # Check for proper base image
-          if grep -q "FROM scratch" Dockerfile; then
-            echo "Error: Scratch images not supported by DigitalOcean"
-            exit 1
-          fi
-
-  # Summary job
-  build-summary:
-    name: Build Summary
-    runs-on: ubuntu-latest
-    needs: [dockerfile-lint, dockerfile-security, docker-build, docker-build-production]
-    if: always()
-    steps:
-      - name: Build Summary
-        run: |
-          echo "## Docker Build Test Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          # Use safe environment variables for conditional checks
-          LINT_RESULT="${{ needs.dockerfile-lint.result }}"
-          SECURITY_RESULT="${{ needs.dockerfile-security.result }}"
-          BUILD_RESULT="${{ needs.docker-build.result }}"
-          PROD_RESULT="${{ needs.docker-build-production.result }}"
-
-          if [[ "$LINT_RESULT" == "success" ]]; then
-            echo " Dockerfile lint passed" >> $GITHUB_STEP_SUMMARY
-          else
-            echo " Dockerfile lint failed" >> $GITHUB_STEP_SUMMARY
-          fi
-
-          if [[ "$SECURITY_RESULT" == "success" ]]; then
-            echo " Security scan passed" >> $GITHUB_STEP_SUMMARY
-          else
-            echo " Security scan found issues" >> $GITHUB_STEP_SUMMARY
-          fi
-
-          if [[ "$BUILD_RESULT" == "success" ]]; then
-            echo " Docker image build successful" >> $GITHUB_STEP_SUMMARY
-          else
-            echo " Docker image build failed" >> $GITHUB_STEP_SUMMARY
-          fi
-
-          if [[ "$PROD_RESULT" == "success" ]]; then
-            echo " Production image build and test successful" >> $GITHUB_STEP_SUMMARY
-          else
-            echo " Production image build or test failed" >> $GITHUB_STEP_SUMMARY
-          fi
+          spec = yaml.safe_load(open(".do/app.yaml"))
+          web = spec["services"][0]
+          expected = {
+              "dockerfile_path": "Dockerfile",
+              "http_port": 8080,
+              # App Platform ignores the CMD in the Dockerfile
+              "run_command": "/app/blog",
+          }
+          errors = [f"{key} is {web.get(key)!r}, not {value!r}"
+                    for key, value in expected.items() if web.get(key) != value]
+          if errors:
+              sys.exit("\n".join(errors))
+          PY

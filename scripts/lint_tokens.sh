@@ -34,7 +34,7 @@ for root in "${ROOTS[@]}"; do
         continue
     fi
     while IFS= read -r match; do
-        rel="${match#$REPO_ROOT/}"
+        rel="${match#"$REPO_ROOT"/}"
         rel="${rel%%:*}"
         skip=0
         for allowed in "${ALLOWED_FILES[@]+"${ALLOWED_FILES[@]}"}"; do

@@ -19,10 +19,12 @@ node_modules/
 # Migration test artifacts
 /migration-tests/
 
-# Local .env
+# Local environment files
 .env
+.env.*
+!.env.example
 
-# Secret scanning
+# Reports from the old secret scan script; they can contain secrets
 secret_scanning_results/
 
 # Python cache files
@@ -36,12 +38,6 @@ __pycache__/
 
 # WASM build artifacts (generated in root during build)
 *.wasm
-
-# Debug and test files (development artifacts)
-debug_*.rs
-test_*.rs
-*_test.rs
-test_hydration_fix.*
 
 # Generated database and history files
 history.txt
@@ -119,4 +115,6 @@ writing-clearly-and-concisely/
 reviews/
 
 # Claude Code session state (local scratch, may contain secrets)
-.claude/
+**/.claude/*
+!/.claude/commands/
+!/.claude/skills/

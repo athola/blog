@@ -35,8 +35,10 @@ services:
     envs:
       - key: PORT
         value: "8080"
-      - key: RUST_LOG
-        value: info
+      # Turns on the production security headers, and stops the server at start-up
+      # if it has no database login.
+      - key: RUST_ENV
+        value: production
       - key: LEPTOS_SITE_ADDR
         value: 0.0.0.0:8080
       - key: LEPTOS_SITE_ROOT
@@ -46,8 +48,9 @@ services:
       # Public GitHub activity shown on /notes and /references.
       - key: GITHUB_ACTIVITY_USER
         value: athola
-      # Secrets are managed via the DO dashboard or doctl.
-      # Omitting `value` preserves existing secret values on spec updates.
+      # Set the secret values in the DO dashboard. Changes to this file are not
+      # applied by a deploy: use `doctl apps update` with a spec that starts from
+      # `doctl apps spec get`, which carries the encrypted values.
       - key: SURREAL_ADDRESS
         type: SECRET
       - key: SURREAL_NS
@@ -65,8 +68,18 @@ services:
       - key: SMTP_PASSWORD
         type: SECRET
 
-    # Health check
+    # Traffic goes to an instance only after it can reach the database.
     health_check:
+      http_path: /ready
+      initial_delay_seconds: 60
+      period_seconds: 30
+      timeout_seconds: 10
+      failure_threshold: 3
+      success_threshold: 1
+
+    # An instance is restarted only if the server itself stops answering, not
+    # when the database is down.
+    liveness_health_check:
       http_path: /health
       initial_delay_seconds: 60
       period_seconds: 30
@@ -91,11 +104,10 @@ services:
         operator: GREATER_THAN
         value: 3
         window: FIVE_MINUTES
-      - rule: DEPLOYMENT_FAILED
-        disabled: false
-        operator: UNSPECIFIED
-        value: 0
-        window: TEN_MINUTES
+
+# App-level alerts
+alerts:
+  - rule: DEPLOYMENT_FAILED
 
 # Domain configuration
 domains:
@@ -112,7 +124,7 @@ static_sites: []
 # Worker services (none needed)
 workers: []
 
-# Jobs (migrations handled by GitHub Actions)
+# Jobs (none; migrations are applied by hand, see DEPLOYMENT.md)
 jobs: []
 
 # Ingress rules

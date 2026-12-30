@@ -1,15 +1,4 @@
-# Gitleaks ignore file for false positives
-# This file uses fingerprint format: file:rule:line
+# Confirmed false positives, one gitleaks fingerprint (commit:file:rule:line) each.
 
-# Compiled target files (false positives from dependencies)
-target/llvm-cov-target/debug/deps/libkatex-24369f0801e11f94.rmeta:generic-api-key:267
-
-# Documentation examples (already sanitized to use placeholder values)
-README.md:sidekiq-secret:52
-README.md:generic-api-key:569
-
-# Secret scanning result files (false positives from tool output)
-secret_scanning_results/trufflehog-report.json:private-key:76
-
-# False positive from our own secret scanning script (regex pattern)
+# A search pattern for private keys in an old version of the scan script.
 702baa300fd2059551b6a1322eee7ba6a6ac957f:run_secret_scan.sh:private-key:28
