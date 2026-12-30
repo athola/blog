@@ -3,24 +3,17 @@
 default-filter = "not binary(server_integration_tests)"
 # Show output for failing tests
 failure-output = "immediate"
-# Show output for passing tests that have warnings
+# Hide the output of passing tests
 success-output = "never"
 # Don't cancel other tests on failure
 fail-fast = false
 slow-timeout = { period = "180s" }
 
 [profile.ci]
-# For CI environments - more verbose output
+# Used by `make test-report`; prints failures at the end
 failure-output = "final"
-success-output = "never" 
+success-output = "never"
 fail-fast = false
 slow-timeout = { period = "180s" }
 # Written to target/nextest/ci/junit.xml
 junit = { path = "junit.xml" }
-
-[profile.coverage]
-# Profile for coverage runs
-failure-output = "immediate"
-success-output = "never"
-fail-fast = false
-slow-timeout = { period = "180s" }

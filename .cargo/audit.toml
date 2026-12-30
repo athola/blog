@@ -1,4 +1,18 @@
+# Known vulnerabilities that `cargo audit` accepts. All of them come with
+# SurrealDB 3.1.5 and have no fix that it allows. Remove them with the next
+# SurrealDB upgrade. Anything not listed here fails the audit.
 [advisories]
 ignore = [
-    "RUSTSEC-2024-0436", # paste - no longer maintained
+    # surrealdb: use after free in the storage engines for embedded databases.
+    # The server connects over a WebSocket; only tests embed a database, in
+    # memory. Fixed in 3.3.0.
+    "RUSTSEC-2026-0453",
+    # surrealdb-core: data race in the code that runs queries. The server sends
+    # its queries to the database instead of running them. Fixed in 4.0.0.
+    "RUSTSEC-2026-0454",
+    # crypto-bigint, rkyv and rsa: in Cargo.lock because of optional parts of
+    # SurrealDB. `cargo tree -p server -e normal` shows that none is in the server.
+    "RUSTSEC-2026-0387",
+    "RUSTSEC-2026-0235",
+    "RUSTSEC-2023-0071",
 ]

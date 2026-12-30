@@ -97,33 +97,9 @@ impl TestServer {
             sql(&client, &database_url, migration).await;
         }
 
-        // Leptos panics on the first page if hashing is on and this file is missing.
-        let has_hash_file = Path::new(env!("CARGO_BIN_EXE_server"))
-            .with_file_name("hash.txt")
-            .exists();
-        let server_addr = format!("127.0.0.1:{}", free_port());
-        let url = format!("http://{server_addr}");
-        let mut server = Process(
-            Command::new(env!("CARGO_BIN_EXE_server"))
-                .current_dir(workspace_root())
-                .env("LEPTOS_SITE_ADDR", &server_addr)
-                .env("LEPTOS_OUTPUT_NAME", "blog")
-                .env("LEPTOS_HASH_FILES", has_hash_file.to_string())
-                .env("RUST_ENV", "development")
-                .env("SURREAL_ADDRESS", &database_url)
-                .env("SURREAL_ROOT_USER", "site")
-                .env("SURREAL_ROOT_PASS", "site")
-                .env("SURREAL_NS", "test")
-                .env("SURREAL_DB", "test")
-                .env("ACTIVITY_API_KEY", API_KEY)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .spawn()
-                .expect("start server"),
-        );
-
-        // `/health` answers before the database is connected; the sitemap does not.
-        wait_until_ok(&client, &format!("{url}/sitemap.xml"), &mut server).await;
+        let (mut server, url) = start_server(&database_url);
+        // `/health` answers before the database is connected.
+        wait_until_ok(&client, &format!("{url}/ready"), &mut server).await;
         Some(Self {
             url,
             database_url,
@@ -146,6 +122,28 @@ impl TestServer {
         let response = self.get(path).await;
         assert_eq!(response.status(), StatusCode::OK, "GET {path}");
         response.text().await.expect("text body")
+    }
+
+    /// What is between the header and the footer of a page that must return 200.
+    async fn content(&self, path: &str) -> String {
+        let page = self.page(path).await;
+        let content = page
+            .split_once("<main")
+            .and_then(|(_, rest)| rest.split_once("</main>"))
+            .unwrap_or_else(|| panic!("{path} has no content: {page}"))
+            .0;
+        assert!(!content.contains("didn't load"), "{path}: {content}");
+        content.to_string()
+    }
+
+    async fn post_form(&self, path: &str, accept: &str, form: &[(&str, &str)]) -> Response {
+        self.client
+            .post(format!("{}{path}", self.url))
+            .header("Accept", accept)
+            .form(form)
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("POST {path}: {e}"))
     }
 
     async fn sql(&self, query: String) {
@@ -173,6 +171,46 @@ impl TestServer {
         let body = self.page(&format!("/api/activities?page={page}")).await;
         serde_json::from_str(&body).expect("JSON array of activities")
     }
+}
+
+/// Starts the site with a database at `database_url`, whether or not there is one.
+fn start_server(database_url: &str) -> (Process, String) {
+    // Leptos panics on the first page if hashing is on and this file is missing.
+    let has_hash_file = Path::new(env!("CARGO_BIN_EXE_server"))
+        .with_file_name("hash.txt")
+        .exists();
+    let address = format!("127.0.0.1:{}", free_port());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_server"));
+    // Set to nothing, which keeps the server from reading them in a `.env` file.
+    // The tests must not send mail or ask other sites for anything.
+    for name in [
+        "GITHUB_ACTIVITY_USER",
+        "GITHUB_ACTIVITY_TOKEN",
+        "X_USER_ID",
+        "X_BEARER_TOKEN",
+        "SMTP_HOST",
+        "SMTP_USER",
+        "SMTP_PASSWORD",
+    ] {
+        command.env(name, "");
+    }
+    let server = command
+        .current_dir(workspace_root())
+        .env("LEPTOS_SITE_ADDR", &address)
+        .env("LEPTOS_OUTPUT_NAME", "blog")
+        .env("LEPTOS_HASH_FILES", has_hash_file.to_string())
+        .env("RUST_ENV", "development")
+        .env("SURREAL_ADDRESS", database_url)
+        .env("SURREAL_ROOT_USER", "site")
+        .env("SURREAL_ROOT_PASS", "site")
+        .env("SURREAL_NS", "test")
+        .env("SURREAL_DB", "test")
+        .env("ACTIVITY_API_KEY", API_KEY)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start server");
+    (Process(server), format!("http://{address}"))
 }
 
 /// Starts SurrealDB at `url` and waits until it answers.
@@ -268,9 +306,8 @@ async fn serves_pages_and_redirects_without_posts() {
         "/references",
         "/colophon",
     ] {
-        let body = server.page(path).await;
-        assert!(body.contains("<title>"), "{path} should render a document");
-        assert!(body.contains("<main"), "{path} should render its content");
+        let content = server.content(path).await;
+        assert!(content.contains("<h1"), "{path} should have a heading");
     }
     let missing = server.get("/no-such-page").await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
@@ -290,24 +327,22 @@ async fn serves_pages_and_redirects_without_posts() {
     let moved = server.get("/activity").await;
     assert_eq!(moved.status(), StatusCode::PERMANENT_REDIRECT);
     assert_eq!(header(&moved, "location"), "/notes");
-    for (from, to) in [
-        ("/posts", "/api/posts"),
-        ("/tags", "/api/tags"),
-        ("/post", "/api/post"),
-        ("/increment_views", "/api/increment_views"),
-    ] {
-        let response = server.get(from).await;
-        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{from}");
-        assert_eq!(header(&response, "location"), to);
-    }
-
     let random = server.get("/random").await;
-    assert_eq!(random.status(), StatusCode::FOUND);
+    assert_eq!(random.status(), StatusCode::SEE_OTHER);
     assert_eq!(header(&random, "location"), "/archive");
-    assert_eq!(
-        server.get("/post/nope/raw.md").await.status(),
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(header(&random, "cache-control"), "no-store");
+    for path in ["/post/nope", "/post/nope/raw.md"] {
+        assert_eq!(
+            server.get(path).await.status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    let missing = server
+        .post_form("/api/post", "application/json", &[("slug", "nope")])
+        .await;
+    assert_eq!(missing.status(), StatusCode::OK);
+    assert_eq!(missing.text().await.unwrap(), "null");
 }
 
 #[tokio::test]
@@ -322,8 +357,12 @@ async fn serves_published_posts_in_pages_and_feeds() {
                  body = '# Heading\n\nSome **bold** text', tags = ['rust'],
                  author = author:ada, is_published = true, slug = 'tom-jerry';
              CREATE post:draft SET title = 'Secret Draft', summary = 'Hidden',
-                 body = 'Hidden', tags = ['rust'], author = author:ada, slug = 'secret';"
-                .to_string(),
+                 body = 'Hidden', tags = ['rust'], author = author:ada, slug = 'secret';
+             FOR $i IN 0..20 {
+                 CREATE post SET title = 'Draft ' + <string>$i, summary = 'Hidden',
+                     body = 'Hidden', tags = [], author = author:ada;
+             };"
+            .to_string(),
         )
         .await;
 
@@ -366,13 +405,23 @@ async fn serves_published_posts_in_pages_and_feeds() {
             body.contains("https://alexthola.com/post/tom-jerry"),
             "{path} should link the post"
         );
+        assert_eq!(
+            body.contains("Tom &amp; Jerry"),
+            path != "/sitemap.xml",
+            "{path} should have the title, escaped"
+        );
         assert!(!body.contains("Tom & Jerry"), "{path} must escape titles");
+        assert!(!body.contains("ada@"), "{path} must not carry addresses");
         assert!(!body.contains("secret"), "{path} must not leak drafts");
+        assert!(!body.contains("/draft-"), "{path} must not leak drafts");
     }
 
-    let random = server.get("/random").await;
-    assert_eq!(random.status(), StatusCode::FOUND);
-    assert_eq!(header(&random, "location"), "/post/tom-jerry");
+    // One post in 22 is published, so a draft would turn up here.
+    for _ in 0..5 {
+        let random = server.get("/random").await;
+        assert_eq!(random.status(), StatusCode::SEE_OTHER);
+        assert_eq!(header(&random, "location"), "/post/tom-jerry");
+    }
 
     let raw = server.get("/post/tom-jerry/raw.md").await;
     assert!(header(&raw, "content-type").starts_with("text/markdown"));
@@ -431,6 +480,102 @@ async fn text_from_the_address_cannot_leave_the_title() {
     assert!(page.contains("<title>Writing about &lt;/title>&lt;b>Q&amp;A&lt;/b> |"));
 }
 
+/// Topics can contain anything, and links to them must lead to their posts.
+#[tokio::test]
+async fn links_to_topics_lead_to_their_posts() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    server
+        .sql(
+            "CREATE author:ada SET name = 'Ada', email = 'ada@example.com';
+             CREATE post SET title = 'Dots and pluses', summary = 'S', body = 'B',
+                 tags = ['node.js', 'c++', 'a&b'], author = author:ada, is_published = true;"
+                .to_string(),
+        )
+        .await;
+    let post = server.content("/post/dots-and-pluses").await;
+    let links: Vec<_> = post
+        .split("href=\"")
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|link| link.starts_with("/archive?tag="))
+        .collect();
+    assert_eq!(links.len(), 3, "{links:?}");
+    for link in links {
+        let archive = server.content(&link.replace("&amp;", "&")).await;
+        assert!(archive.contains("/post/dots-and-pluses"), "{link}");
+    }
+}
+
+/// The router in the browser has no route for these, so without this attribute
+/// a click would show "not found".
+#[tokio::test]
+async fn links_to_files_leave_the_app() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    server
+        .sql(
+            "CREATE author:ada SET name = 'Ada', email = 'ada@example.com';
+             CREATE post SET title = 'Post', summary = 'S', body = 'B', tags = [],
+                 author = author:ada, is_published = true;"
+                .to_string(),
+        )
+        .await;
+    for (path, targets) in [
+        ("/post/post", vec!["/post/post/raw.md"]),
+        ("/about", vec!["/feed/rss.xml", "/feed/feed.xml"]),
+    ] {
+        let page = server.page(path).await;
+        let body = page.split_once("<body").expect("a body").1;
+        for target in targets {
+            let links: Vec<_> = body
+                .split("<a ")
+                .skip(1)
+                .filter_map(|rest| rest.split('>').next())
+                .filter(|attributes| attributes.contains(&format!("href=\"{target}\"")))
+                .collect();
+            assert!(!links.is_empty(), "{path} links {target}");
+            for link in links {
+                assert!(link.contains("rel=\"external\""), "{path}: {link}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn projects_and_notes_show_synced_activity() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    server
+        .sql(
+            "CREATE reference SET title = 'Engine', description = 'Runs on steam', tags = [],
+                 url = 'https://github.com/Ada/Engine', is_published = true,
+                 tech_stack = ['Rust', 'C'], teck_stack_percentage = [90, 10];
+             CREATE reference SET title = 'Hidden project', description = 'D', tags = [],
+                 url = 'https://example.com', tech_stack = [], teck_stack_percentage = [];
+             CREATE activity:`github-1` SET content = 'Released ada/engine: v1', tags = [],
+                 source = 'https://github.com/ada/engine/releases/tag/v1';"
+                .to_string(),
+        )
+        .await;
+    let projects = server.content("/references").await;
+    for text in [
+        "Engine",
+        "Rust 90%, C 10%",
+        "Latest activity",
+        "Released ada/engine: v1",
+    ] {
+        assert!(projects.contains(text), "{text}: {projects}");
+    }
+    assert!(!projects.contains("Hidden project"));
+
+    let notes = server.content("/notes").await;
+    assert!(notes.contains("Released ada/engine: v1"), "{notes}");
+    assert!(notes.contains(">GitHub</p>"), "{notes}");
+}
+
 /// Browsers without JavaScript search and write through plain forms.
 #[tokio::test]
 async fn forms_work_without_javascript() {
@@ -452,24 +597,53 @@ async fn forms_work_without_javascript() {
     assert!(!found.contains(r#"href="/post/quorum-reads""#));
 
     // A filled honeypot is answered like a sent message, and nothing is sent.
+    let message = [
+        ("data[name]", "Bot"),
+        ("data[email]", "bot@example.com"),
+        ("data[subject]", "Hi"),
+        ("data[message]", "Hi"),
+        ("data[website]", "https://example.com"),
+    ];
     let response = server
-        .client
-        .post(format!("{}/api/contact", server.url))
-        .header("Accept", "text/html")
-        .form(&[
-            ("data[name]", "Bot"),
-            ("data[email]", "bot@example.com"),
-            ("data[subject]", "Hi"),
-            ("data[message]", "Hi"),
-            ("data[website]", "https://example.com"),
-        ])
-        .send()
-        .await
-        .unwrap();
+        .post_form("/api/contact", "text/html", &message)
+        .await;
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(header(&response, "location"), "/contact?sent=true");
     let sent = server.page("/contact?sent=true").await;
     assert!(sent.contains("Message sent."));
+
+    // A mistake is explained on the page itself, or by a status to programs.
+    let mut mistake = message;
+    mistake[1].1 = "nobody";
+    mistake[4].1 = "";
+    let referred = server
+        .client
+        .post(format!("{}/api/contact", server.url))
+        .header("Accept", "text/html")
+        .header("Referer", format!("{}/contact", server.url))
+        .form(&mistake)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(referred.status(), StatusCode::FOUND);
+    let back = header(&referred, "location");
+    let path = back.strip_prefix(&server.url).unwrap_or(back);
+    assert!(path.starts_with("/contact?"), "{back}");
+    let page = server.page(path).await;
+    assert!(page.contains("doesn't look right"), "{page}");
+    let refused = server
+        .post_form("/api/contact", "application/json", &mistake)
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+    // Nothing is set up to send mail here, and the sender must learn that.
+    let mut unsent = message;
+    unsent[4].1 = "";
+    let failed = server
+        .post_form("/api/contact", "application/json", &unsent)
+        .await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!failed.text().await.unwrap().contains("SMTP"));
 }
 
 /// One page loads dozens of files, and a few pages must not lock a reader out.
@@ -485,7 +659,6 @@ async fn files_do_not_count_against_the_rate_limit() {
     assert_eq!(server.get("/colophon").await.status(), StatusCode::OK);
 
     for _ in 0..101 {
-        server.get("/health").await;
         server.get("/random").await;
     }
     let page = server.get("/colophon").await;
@@ -522,11 +695,20 @@ async fn recovers_from_an_expired_login_and_a_database_restart() {
     server.database.0.wait().expect("database exit status");
     let started = Instant::now();
     let failed = server.get("/rss.xml").await;
-    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(
         started.elapsed() < Duration::from_secs(15),
         "an outage must fail, not hang"
     );
+    // Search engines drop pages that are "not found".
+    let (post, home, health) = tokio::join!(
+        server.get("/post/anything"),
+        server.get("/"),
+        server.get("/health")
+    );
+    assert_eq!(post.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(home.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(health.status(), StatusCode::OK, "the process is fine");
 
     server.database = start_database(&server.client, &server.database_url, &storage).await;
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -539,6 +721,19 @@ async fn recovers_from_an_expired_login_and_a_database_restart() {
 }
 
 #[tokio::test]
+async fn is_alive_but_not_ready_without_a_database() {
+    // Nothing listens on this port.
+    let (mut server, url) = start_server(&format!("http://127.0.0.1:{}", free_port()));
+    let client = Client::new();
+    wait_until_ok(&client, &format!("{url}/health"), &mut server).await;
+    for path in ["/ready", "/", "/sitemap.xml"] {
+        let response = client.get(format!("{url}{path}")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(!header(&response, "retry-after").is_empty(), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn activities_require_the_api_key_and_paginate_newest_first() {
     let Some(server) = TestServer::start().await else {
         return;
@@ -546,12 +741,10 @@ async fn activities_require_the_api_key_and_paginate_newest_first() {
 
     assert!(server.activities(0).await.is_empty());
     for key in ["", "wrong"] {
-        assert!(
-            !server
-                .create_activity(key, "rejected", &[])
-                .await
-                .is_success(),
-            "key {key:?} must be rejected"
+        assert_eq!(
+            server.create_activity(key, "rejected", &[]).await,
+            StatusCode::FORBIDDEN,
+            "key {key:?}"
         );
     }
     assert!(server.activities(0).await.is_empty());
@@ -575,6 +768,10 @@ async fn activities_require_the_api_key_and_paginate_newest_first() {
 #[tokio::test]
 async fn serves_the_hashed_assets_the_page_links() {
     if !workspace_root().join("target/site/pkg").is_dir() {
+        assert!(
+            std::env::var_os("REQUIRE_SITE_BUILD").is_none(),
+            "target/site/pkg is missing"
+        );
         eprintln!("skipping: run `cargo leptos build` to build target/site/pkg");
         return;
     }

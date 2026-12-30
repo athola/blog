@@ -31,9 +31,7 @@ pub fn when_loaded<V: IntoView + 'static>(
 /// also says so, which keeps it out of caches and search results.
 pub fn load_failed(what: &str) -> AnyView {
     #[cfg(feature = "ssr")]
-    if let Some(response) = use_context::<leptos_axum::ResponseOptions>() {
-        response.set_status(http::StatusCode::SERVICE_UNAVAILABLE);
-    }
+    crate::set_status(axum::http::StatusCode::SERVICE_UNAVAILABLE);
     p().class("notice")
         .attr("role", "alert")
         .child(format!("{what} didn't load. Reload the page to try again."))

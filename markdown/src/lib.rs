@@ -1,7 +1,6 @@
 //! This crate provides functionality for processing Markdown content, including
 //! syntax highlighting for code blocks and KaTeX rendering for math.
 
-use leptos::prelude::ServerFnError;
 use pulldown_cmark::html::push_html;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
 use std::sync::LazyLock;
@@ -25,25 +24,27 @@ static DISPLAY_MATH_OPTS: LazyLock<katex::Opts> = LazyLock::new(|| {
         .expect("static katex display options are valid")
 });
 
-/// Renders a math event to HTML, falling back to the raw expression rather than
-/// panicking the worker thread when KaTeX rejects user-supplied math (undefined
-/// commands, unbalanced braces, etc.).
+/// Renders math. A formula that KaTeX rejects is shown as it was written.
 fn process_math_event(event: Event<'_>) -> Event<'_> {
+    let rejected = |formula: &str, error: katex::Error| {
+        tracing::warn!(formula, %error, "Formula shown as written");
+    };
     match event {
-        Event::InlineMath(math_exp) => match katex::render(&math_exp) {
-            Ok(html) => Event::InlineHtml(CowStr::from(html)),
-            Err(_) => Event::InlineHtml(CowStr::from(format!(
-                "<code>{}</code>",
-                escape_html(&math_exp)
-            ))),
+        Event::InlineMath(formula) => match katex::render(&formula) {
+            Ok(html) => Event::InlineHtml(html.into()),
+            Err(error) => {
+                rejected(&formula, error);
+                Event::Code(formula)
+            }
         },
-        Event::DisplayMath(math_exp) => {
-            match katex::render_with_opts(&math_exp, &*DISPLAY_MATH_OPTS) {
-                Ok(html) => Event::Html(CowStr::from(html)),
-                Err(_) => Event::Html(CowStr::from(format!(
-                    "<pre><code>{}</code></pre>",
-                    escape_html(&math_exp)
-                ))),
+        Event::DisplayMath(formula) => {
+            match katex::render_with_opts(&formula, &*DISPLAY_MATH_OPTS) {
+                Ok(html) => Event::Html(html.into()),
+                Err(error) => {
+                    rejected(&formula, error);
+                    let formula = escape_html(&formula);
+                    Event::Html(format!("<pre><code>{formula}</code></pre>").into())
+                }
             }
         }
         _ => event,
@@ -102,7 +103,7 @@ fn unique_anchor(title: &str, taken: &[String]) -> String {
 }
 
 /// Syntax-highlights a single fenced code block into inline-styled HTML.
-fn highlight_code_block(content: &str, language: &str) -> Result<String, ServerFnError> {
+fn highlight_code_block(content: &str, language: &str) -> Result<String, syntect::Error> {
     let ps = &*SYNTAXES;
     let syntax = ps
         .find_syntax_by_token(language)
@@ -125,7 +126,12 @@ fn highlight_code_block(content: &str, language: &str) -> Result<String, ServerF
     Ok(highlighted_html)
 }
 
-pub fn process_markdown(markdown: &str) -> Result<String, ServerFnError> {
+/// Renders Markdown as HTML.
+///
+/// # Errors
+///
+/// Fails if a syntax definition used to highlight code is broken.
+pub fn process_markdown(markdown: &str) -> Result<String, syntect::Error> {
     // Configure pulldown-cmark parser.
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -271,8 +277,7 @@ mod tests {
     fn test_process_markdown_code_block() {
         let markdown = "```rust\nfn main() {\n    println!(\"Hello, world!\");\n}\n```";
         let html = process_markdown(markdown).unwrap();
-        assert!(html.contains("<pre"));
-        assert!(html.contains("<code"));
+        assert!(html.contains("<pre><code><span style=\"color:"), "{html}");
         assert!(html.contains("main"));
     }
 
@@ -284,16 +289,12 @@ mod tests {
     }
 
     #[test]
-    fn test_process_markdown_math() {
-        let markdown = "This is inline math: $x^2$\n\n$$\\int_0^1 x \\, dx$$";
-        let html = process_markdown(markdown).unwrap();
-        // KaTeX wraps successful renders in `<span class="katex">`; asserting on
-        // that marker proves the math was actually rendered rather than passed
-        // through as raw text via the fallback path.
-        assert!(
-            html.contains("katex"),
-            "expected KaTeX-rendered output, got: {html}"
-        );
+    fn math_is_rendered_inline_and_as_a_block() {
+        let inline = process_markdown("Take $x^2$ here").unwrap();
+        assert!(inline.contains(r#"<span class="katex">"#), "{inline}");
+        assert!(!inline.contains("katex-display"), "{inline}");
+        let block = process_markdown(r"$$\int_0^1 x \, dx$$").unwrap();
+        assert!(block.contains("katex-display"), "{block}");
     }
 
     #[test]

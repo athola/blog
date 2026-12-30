@@ -24,8 +24,8 @@ ssr = [
     "dep:tracing",
     "dep:shared_utils",
     "dep:tokio",
+    "dep:surrealdb",
     "surrealdb/protocol-ws",
-    "surrealdb/kv-mem",
 ]
 
 [dependencies]
@@ -35,7 +35,6 @@ axum = { workspace = true, optional = true }
 chrono.workspace = true
 
 # specific dependencies
-http = "1"
 leptos.workspace = true
 leptos_axum = { workspace = true, optional = true }
 leptos_meta.workspace = true
@@ -48,13 +47,14 @@ lettre = { version = "0.11.19", default-features = false, optional = true, featu
     "tokio1-rustls-tls",
 ] }
 # local dependencies
-markdown = { path = "../markdown", default-features = false, features = ["ssr"], optional = true }
+markdown = { path = "../markdown", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 shared_utils = { workspace = true, optional = true }
-surrealdb.workspace = true
+surrealdb = { workspace = true, optional = true }
 tokio = { version = "1.47", features = ["time"], optional = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
+surrealdb = { workspace = true, features = ["kv-mem"] }
 tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "test-util"] }

@@ -23,16 +23,14 @@ dotenvy = "0.15.7"
 leptos = { workspace = true, features = ["ssr"] }
 leptos_axum.workspace = true
 
-# leptos config dependency
-leptos_config = "0.8.8"
-markdown = { path = "../markdown", default-features = false, features = ["ssr"] }
+markdown = { path = "../markdown" }
 reqwest.workspace = true
 rss = "2.0.12"
 serde.workspace = true
 serde_json = "1.0"
-surrealdb = { workspace = true, features = ["protocol-ws", "kv-mem"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
-tokio-retry.workspace = true
+surrealdb = { workspace = true, features = ["protocol-ws"] }
+shared_utils.workspace = true
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 # Not used directly: gives SurrealDB's WebSocket client TLS. Its own `rustls`
 # feature adds a second crypto provider, and rustls panics when it finds two.
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
@@ -46,7 +44,7 @@ tower-http = { version = "0.6.8", features = [
     "trace",
 ] }
 tracing.workspace = true
-tracing-subscriber = "0.3.22"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 
 [dev-dependencies]
-serial_test = "3.4"
+surrealdb = { workspace = true, features = ["kv-mem"] }

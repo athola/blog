@@ -18,4 +18,12 @@ migration is tested as it will be deployed.
 The server suite starts the `server` binary and its own `surreal` process on
 free ports, so it does not touch a running development database. Without the
 `surreal` CLI it is skipped locally and fails when `CI` is set. The asset test
-is skipped when `target/site/pkg` has not been built.
+is skipped when `target/site/pkg` has not been built, unless `REQUIRE_SITE_BUILD`
+is set, as it is in CI.
+
+## The built image
+
+`scripts/test_image.sh IMAGE` starts a Docker image against a fresh, migrated
+database, checks its pages and assets, and then runs `scripts/browser_test.mjs`
+to see that the pages work in a real browser. CI runs it on every pull request.
+It needs Docker, Node 22 and Chrome.

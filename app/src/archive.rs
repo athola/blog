@@ -11,9 +11,9 @@ use leptos::{
 use leptos_meta::{Title, TitleProps};
 use leptos_router::hooks::use_query_map;
 
-use crate::api::select_post_cards;
 use crate::catalog::{by_topic, matches};
 use crate::components::{load_failed, page_head, post_row, topic_href, when_loaded};
+use crate::lists;
 use crate::types::PostCard;
 
 /// Renders the /archive route.
@@ -23,7 +23,7 @@ pub fn component() -> impl IntoView {
         Memo::new(move |_| query.with(|query| query.get(name).unwrap_or_default()))
     };
     let (tag, words) = (parameter("tag"), parameter("q"));
-    let posts = Resource::new_blocking(|| (), |()| select_post_cards());
+    let posts = lists::posts();
 
     let page = move || {
         let posts = match posts.get()? {

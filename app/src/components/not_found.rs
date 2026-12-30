@@ -10,9 +10,7 @@ use leptos_meta::{Title, TitleProps};
 /// Renders the page and, on the server, answers with status 404.
 pub fn component() -> impl IntoView {
     #[cfg(feature = "ssr")]
-    if let Some(response) = use_context::<leptos_axum::ResponseOptions>() {
-        response.set_status(http::StatusCode::NOT_FOUND);
-    }
+    crate::set_status(axum::http::StatusCode::NOT_FOUND);
 
     div().class("not-found").child((
         Title(

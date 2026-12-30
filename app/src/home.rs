@@ -8,11 +8,10 @@ use leptos::{
 };
 use leptos_meta::{Title, TitleProps};
 
-use crate::api::{select_activities, select_post_cards, select_references};
 use crate::catalog::by_topic;
 use crate::components::{figure, load_failed, page_head, post_row, topic_href, when_loaded};
-use crate::notes;
 use crate::types::{PostCard, Reference};
+use crate::{lists, notes};
 
 /// Posts under "New". With no more than these, topics would only repeat them.
 const NEW_POSTS: usize = 4;
@@ -24,18 +23,11 @@ const INTRODUCTION: &str = "I'm Alex Thola, a staff software engineer. I write h
 
 /// Renders the home page.
 pub fn component() -> impl IntoView {
-    let posts = Resource::new_blocking(|| (), |()| select_post_cards());
-    let projects = Resource::new_blocking(
-        || (),
-        |()| async { select_references().await.unwrap_or_default() },
-    );
-    let notes = Resource::new_blocking(
-        || (),
-        |()| async { select_activities(0).await.unwrap_or_default() },
-    );
+    let (posts, projects, notes) = (lists::posts(), lists::projects(), lists::notes());
 
     let page = move || {
-        let (posts, projects, mut notes) = (posts.get()?, projects.get()?, notes.get()?);
+        let (posts, projects, notes) = (posts.get()?, projects.get()?, notes.get()?);
+        let (projects, mut notes) = (projects.unwrap_or_default(), notes.unwrap_or_default());
         // The posts themselves are already on this page.
         notes.retain(|note| !note.announces_post());
         notes.truncate(NEW_NOTES);

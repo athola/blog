@@ -9,12 +9,13 @@ use leptos_router::hooks::use_params_map;
 use serde_json::json;
 
 use crate::{
-    api::{POST_NOT_FOUND, increment_views, select_post, select_post_cards},
+    api::select_post,
     components::{
         date, figure, load_failed, not_found, page_head,
         toc::{self, TocHeading},
         topic_href, topic_links, when_loaded,
     },
+    lists,
     types::{Post, PostCard, SITE_URL},
 };
 
@@ -26,31 +27,13 @@ pub fn component() -> impl IntoView {
     let params = use_params_map();
     let slug = Memo::new(move |_| params.with(|params| params.get("slug").unwrap_or_default()));
     let post = Resource::new_blocking(move || slug.get(), select_post);
-    let others = Resource::new_blocking(
-        || (),
-        |()| async { select_post_cards().await.unwrap_or_default() },
-    );
-
-    let _increment_view = Action::new(move |id: &String| {
-        let id = id.clone();
-        async move {
-            let _ = increment_views(id).await;
-        }
-    });
-    Effect::new(move |_| {
-        #[cfg(not(debug_assertions))]
-        if let Some(Ok(post)) = post.get() {
-            _increment_view.dispatch(format!("{:?}", post.id));
-        }
-    });
+    let others = lists::posts();
 
     when_loaded(move || {
-        let (post, others) = (post.get()?, others.get()?);
+        let (post, others) = (post.get()?, others.get()?.unwrap_or_default());
         Some(match post {
-            Ok(post) => page(post, others).into_any(),
-            Err(ServerFnError::Request(message)) if message == POST_NOT_FOUND => {
-                not_found::component().into_any()
-            }
+            Ok(Some(post)) => page(post, others).into_any(),
+            Ok(None) => not_found::component().into_any(),
             // Including when the network is down.
             Err(_) => (
                 Title(
@@ -69,10 +52,10 @@ pub fn component() -> impl IntoView {
 }
 
 fn page(post: Post, others: Vec<PostCard>) -> impl IntoView {
-    let slug = post.slug.clone().unwrap_or_default();
+    let slug = post.slug.clone();
     let address = format!("{SITE_URL}/post/{slug}");
     let headings = extract_h2_headings(&post.body);
-    let jsonld = build_article_jsonld(&post, &slug);
+    let jsonld = build_article_jsonld(&post);
     let read_time = match post.read_time {
         0 => String::new(),
         1 => ", 1 minute to read".to_string(),
@@ -171,43 +154,17 @@ fn related(tags: &[String], slug: &str, others: Vec<PostCard>) -> Option<impl In
 
 /// Finds the `<h2 id="anchor">Text</h2>` elements that the `markdown` crate writes.
 fn extract_h2_headings(html: &str) -> Vec<TocHeading> {
-    let mut headings = Vec::new();
-    let bytes = html.as_bytes();
-    let mut i = 0;
-    while i + 8 <= bytes.len() {
-        // Match <h2 with optional whitespace before id="
-        if &bytes[i..i + 3] == b"<h2" {
-            let after_h2 = i + 3;
-            // Find the closing > of the opening tag
-            let close_tag = match html[after_h2..].find('>') {
-                Some(p) => after_h2 + p,
-                None => break,
-            };
-            let opening_tag = &html[after_h2..close_tag];
-            // Try to extract id="..."
-            let anchor = if let Some(id_start) = opening_tag.find("id=\"") {
-                let abs_id_start = after_h2 + id_start + 4;
-                let rel = &html[abs_id_start..];
-                rel.find('"')
-                    .map(|end| html[abs_id_start..abs_id_start + end].to_string())
-            } else {
-                None
-            };
-            let text_start = close_tag + 1;
-            if let Some(end) = html[text_start..].find("</h2>") {
-                let raw_text = &html[text_start..text_start + end];
-                let text = strip_html_tags(raw_text);
-                if let Some(anchor) = anchor {
-                    headings.push(TocHeading { text, anchor });
-                }
-                i = text_start + end + 5;
-                continue;
-            }
-            break;
-        }
-        i += 1;
-    }
-    headings
+    html.split("<h2")
+        .skip(1)
+        .filter_map(|rest| {
+            let (attributes, rest) = rest.split_once('>')?;
+            let (_, anchor) = attributes.split_once("id=\"")?;
+            Some(TocHeading {
+                anchor: anchor.split_once('"')?.0.to_string(),
+                text: strip_html_tags(rest.split_once("</h2>")?.0),
+            })
+        })
+        .collect()
 }
 
 /// The text of a heading: without tags, and with the characters that the
@@ -237,7 +194,7 @@ fn strip_html_tags(s: &str) -> String {
 }
 
 /// Builds Schema.org Article JSON-LD for a post page.
-fn build_article_jsonld(post: &Post, slug: &str) -> String {
+fn build_article_jsonld(post: &Post) -> String {
     let mut article = json!({
         "@context": "https://schema.org",
         "@type": "Article",
@@ -253,7 +210,7 @@ fn build_article_jsonld(post: &Post, slug: &str) -> String {
         "publisher": { "@type": "Person", "name": "Alex Thola" },
         "mainEntityOfPage": {
             "@type": "WebPage",
-            "@id": format!("{SITE_URL}/post/{slug}"),
+            "@id": format!("{SITE_URL}/post/{}", post.slug),
         },
     });
     if let Some(image) = &post.header_image {
@@ -322,14 +279,14 @@ mod tests {
             title: r#"</script> "quoted" \"#.to_string(),
             ..Post::default()
         };
-        let json = build_article_jsonld(&post, "x");
+        let json = build_article_jsonld(&post);
         assert!(!json.contains('<'), "{json}");
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["headline"], *post.title);
         assert!(parsed.get("image").is_none());
 
         post.header_image = Some("/public/a.png".to_string());
-        assert!(build_article_jsonld(&post, "x").contains("https://alexthola.com/public/a.png"));
+        assert!(build_article_jsonld(&post).contains("https://alexthola.com/public/a.png"));
     }
 
     #[test]
@@ -337,12 +294,12 @@ mod tests {
         let post = Post {
             title: "Hello".to_string(),
             summary: "A summary".to_string(),
-            slug: Some("hello".to_string()),
+            slug: "hello".to_string(),
             created_at: "2026-04-30T00:00:00Z".to_string().into(),
             updated_at: "2026-04-30T00:00:00Z".to_string().into(),
             ..Post::default()
         };
-        let json = build_article_jsonld(&post, "hello");
+        let json = build_article_jsonld(&post);
         assert!(json.contains(r#""@type":"Article""#));
         assert!(json.contains(r#""headline":"Hello""#));
         assert!(json.contains(r#""datePublished":"2026-04-30T00:00:00Z""#));

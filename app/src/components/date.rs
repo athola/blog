@@ -12,7 +12,7 @@ pub fn component(timestamp: &Timestamp, with_year: bool) -> impl IntoView + use<
 }
 
 /// "April 29, 2026" or "April 29". Text that is not a date is left as it is.
-pub fn format(raw: &str, with_year: bool) -> String {
+fn format(raw: &str, with_year: bool) -> String {
     match parse_iso_date(raw) {
         Some((year, month, day)) if with_year => format!("{month} {day}, {year}"),
         Some((_, month, day)) => format!("{month} {day}"),

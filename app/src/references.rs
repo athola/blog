@@ -6,14 +6,15 @@ use leptos::{
 };
 use leptos_meta::{Title, TitleProps};
 
-use crate::api::{select_project_activities, select_references};
+use crate::api::select_project_activities;
 use crate::components::{date, figure, load_failed, page_head, when_loaded};
+use crate::lists;
 use crate::notes::outbound;
 use crate::types::{Activity, Reference};
 
 /// Renders the /references route.
 pub fn component() -> impl IntoView {
-    let projects = Resource::new_blocking(|| (), |()| select_references());
+    let projects = lists::projects();
     let activities = Resource::new_blocking(
         || (),
         |()| async { select_project_activities().await.unwrap_or_default() },

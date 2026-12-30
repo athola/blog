@@ -38,7 +38,8 @@ edition = "2021"
 [workspace.dependencies]
 axum = { version = "0.8.7", features = ["macros"] }
 chrono = "0.4.44"
-# 0.8.23 fixes a race that left some server-rendered pages loading forever.
+# Needs 0.8.21 or later, where https://github.com/leptos-rs/leptos/pull/4853 fixed a
+# race that left some server-rendered pages loading forever.
 leptos = { version = "0.8.23", features = ["rustls", "nightly"], default-features = false }
 leptos_axum = "0.8.7"
 leptos_meta = "0.8.5"
@@ -51,11 +52,8 @@ surrealdb = { version = "3.1.5", default-features = false }
 tokio-retry = "0.3"
 tracing = "0.1"
 
-# The name used by wasm-bindgen/cargo-leptos for the JS wrapper file. It should
-# be the same as the `name` field in the manifest of the `frontend` package. This
-# will probably be the same as the `name` field in the root manifest.
 [[workspace.metadata.leptos]]
-# This name is used for the WASM, JS, and CSS file names.
+# Selects this site with `cargo leptos --project`.
 name = "blog"
 
 # The package in the workspace which contains the server binary (binary crate)
@@ -64,9 +62,7 @@ bin-package = "server"
 # The package in the workspace that contains the frontend wasm binary (library crate)
 lib-package = "frontend"
 
-# The name used by wasm-bindgen/cargo-leptos for the JS wrapper file. It should
-# be the same as the `name` field in the manifest of the `frontend` package. This
-# will probably be the same as the `name` field in the root manifest.
+# Base name of the generated JS, WASM and CSS files.
 output-name = "blog"
 
 # The site root folder is where cargo-leptos generate all output. WARNING: all content of this folder will be erased on a rebuild. Use it in your server setup.
@@ -76,8 +72,8 @@ site-root = "target/site"
 # Defaults to pkg
 site-pkg-dir = "pkg"
 
-# [Optional] The source CSS file. If it ends with .sass or .scss then it will be compiled by dart-sass into CSS.
-# The CSS is optimized by Lightning CSS before being written to <site-root>/<site-pkg>/app.css.
+# Tailwind v4 input. Compiled to <site-root>/<site-pkg-dir>/blog.css, with a hash of
+# the content in the name when hash-files is on.
 tailwind-input-file = "style/tailwind.css"
 
 # [Optional] Files in the asset-dir will be copied to the site-root directory
@@ -93,13 +89,8 @@ reload-port = 3002
 browserquery = "defaults"
 
 # Enable content hashing for static assets (JS, WASM, CSS) for cache busting.
-# This must match the LEPTOS_HASH_FILES=true flag used during Docker builds.
+# LEPTOS_HASH_FILES overrides it, both when building and when running.
 hash-files = true
-
-# Note: `watch` and `env` keys were removed (cargo-leptos 0.3+ no longer
-# recognises them at the workspace metadata level, since they are inferred from
-# the invocation: `cargo leptos watch` sets autoreload internally, and
-# the runtime LEPTOS_OUTPUT_NAME / RUST_ENV env vars drive build mode).
 
 # The features to use when compiling the bin target
 #

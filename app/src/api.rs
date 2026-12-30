@@ -1,413 +1,305 @@
-//! This module provides server functions for the blog application's API,
-//! facilitating interactions with the SurrealDB database.
-//!
-//! It includes functions for fetching posts, managing tags, handling contact form
-//! submissions, retrieving references, and managing activity streams.
-//! The module also contains various helper functions for query building,
-//! data serialization/deserialization, and error handling.
-//!
-//! All database operations are wrapped with a retry mechanism to enhance resilience.
+//! The server functions: what pages read and send, also open to other programs
+//! under `/api`. See wiki/API-Reference.md.
 
-extern crate alloc;
-use alloc::collections::BTreeMap;
 use leptos::prelude::{ServerFnError, server};
 use leptos::server_fn::codec::GetUrl;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[cfg(feature = "ssr")]
-use crate::db::query_with_retry;
-#[cfg(feature = "ssr")]
-use shared_utils::{
-    RetryConfig, is_valid_email, is_valid_slug, is_valid_tag, retry_async, sanitize_html,
+use crate::{
+    db::{self, query_with_retry},
+    set_status,
+    types::ActivityRow,
 };
+#[cfg(feature = "ssr")]
+use axum::http::StatusCode;
+#[cfg(feature = "ssr")]
+use surrealdb::{Connection, Surreal};
 
-use crate::types::{Activity, Post, PostCard, Reference};
+use crate::types::{Activity, NewActivity, Post, PostCard, Reference};
 
 /// Page size of [`select_activities`]. A shorter page is the last one.
 pub const ACTIVITIES_PER_PAGE: usize = 10;
+
+/// The last page of [`select_activities`] anyone gets.
+#[cfg(feature = "ssr")]
+const LAST_ACTIVITIES_PAGE: usize = 100_000;
 
 /// Activities listed under each project by [`select_project_activities`].
 #[cfg(feature = "ssr")]
 const ACTIVITIES_PER_PROJECT: usize = 3;
 
-/// Maximum slug length accepted before a database lookup.
+/// The most tags one request may ask for.
 #[cfg(feature = "ssr")]
-const MAX_SLUG_LEN: usize = 200;
-
-/// Maximum tag length accepted before a database lookup.
-#[cfg(feature = "ssr")]
-const MAX_TAG_LEN: usize = 100;
+const MOST_TAGS: usize = 20;
 
 /// The database handle from the request context.
 #[cfg(feature = "ssr")]
-fn database() -> std::sync::Arc<surrealdb::Surreal<crate::db::Client>> {
-    leptos::prelude::expect_context::<crate::types::AppState>().db
+fn database() -> std::sync::Arc<Surreal<db::Client>> {
+    leptos::prelude::expect_context::<crate::types::AppState>()
+        .db
+        .current()
 }
 
+/// What visitors learn about a database error. The details are in the log, and
+/// can name the server.
 #[cfg(feature = "ssr")]
-fn database_error(error: impl std::fmt::Display) -> ServerFnError {
-    ServerFnError::new(format!("Database error: {error}"))
+fn database_error(_: db::Error) -> ServerFnError {
+    ServerFnError::new("The database didn't answer")
 }
 
-#[cfg(feature = "ssr")]
-fn query_error(error: impl std::fmt::Display) -> ServerFnError {
-    ServerFnError::new(format!("Query error: {error}"))
-}
-
-/// What [`select_post`] says when there is no such published post.
-pub const POST_NOT_FOUND: &str = "Post not found";
-
-/// Fetches a list of published posts from the database.
-///
-/// Posts can be filtered by a list of tags. If no tags are provided,
-/// all of them are returned. Posts are ordered by creation date (descending).
-///
-/// # Arguments
-///
-/// * `tags` - An optional `Vec<String>` to filter posts by.
-///
-/// # Returns
-///
-/// A `Result` containing a `Vec<Post>` on success, or a `ServerFnError` on failure.
+/// Lists published posts in full, newest first. With `tags`, those that have at
+/// least one of them.
 #[server(endpoint = "/posts")]
 pub async fn select_posts(
     #[server(default)] tags: Vec<String>,
 ) -> Result<Vec<Post>, ServerFnError> {
-    let db = &*database();
-
-    // Use parameterized queries to prevent SQL injection
-    let mut posts: Vec<Post> = if tags.is_empty() {
-        let mut query = query_with_retry("select_posts", || async {
-            db.query(
-                "SELECT *, author.* FROM post WHERE is_published = true ORDER BY created_at DESC",
-            )
-            .await
-        })
-        .await
-        .map_err(database_error)?;
-        query.take(0).map_err(query_error)?
-    } else {
-        // Validate all tags as secondary defense layer
-        for tag in &tags {
-            if !is_valid_tag(tag, MAX_TAG_LEN) {
-                return Err(ServerFnError::new(format!(
-                    "Invalid tag format: '{}'",
-                    tag.chars().take(50).collect::<String>()
-                )));
-            }
-        }
-        // Use parameterized query with array binding
-        let mut query = query_with_retry("select_posts", || {
-            let tags = tags.clone();
-            async move {
-                db.query("SELECT *, author.* FROM post WHERE is_published = true AND tags CONTAINSANY $tags ORDER BY created_at DESC")
-                    .bind(("tags", tags))
-                    .await
-            }
-        })
-        .await
-        .map_err(database_error)?;
-        query.take(0).map_err(query_error)?
-    };
-    for post in &mut posts {
-        post.author.email.clear();
+    if tags.len() > MOST_TAGS {
+        set_status(StatusCode::BAD_REQUEST);
+        return Err(<ServerFnError>::Args(format!(
+            "At most {MOST_TAGS} tags at once"
+        )));
     }
-    Ok(posts)
+    db::published_posts(&database(), &tags, None)
+        .await
+        .map_err(database_error)
 }
 
 /// Lists every published post, newest first, without its text or author.
 #[server(prefix = "/api", endpoint = "post_cards", input = GetUrl)]
 pub async fn select_post_cards() -> Result<Vec<PostCard>, ServerFnError> {
-    let db = &*database();
-    let mut query = query_with_retry("select_post_cards", || async {
-        db.query(
-            "SELECT title, summary, slug, tags, read_time, created_at FROM post
-             WHERE is_published = true AND slug != NONE ORDER BY created_at DESC",
-        )
-        .await
+    let db = database();
+    query_with_retry("select_post_cards", || async {
+        let query = "SELECT title, summary, slug, tags, read_time ?? 0 AS read_time, created_at
+             FROM post WHERE is_published = true AND slug != NONE ORDER BY created_at DESC";
+        Ok(db.query(query).await?.take(0)?)
     })
     .await
-    .map_err(database_error)?;
-    query.take(0).map_err(query_error)
+    .map_err(database_error)
 }
 
-/// Fetches all unique tags from published posts and returns them with their counts.
-///
-/// The tags are returned in a `BTreeMap` where the key is the tag name and the
-/// value is the count of posts associated with that tag.
-///
-/// # Returns
-///
-/// A `Result` containing a `BTreeMap<String, usize>` on success, or a `ServerFnError` on failure.
+/// Every tag of a published post, with the number of posts that have it.
 #[server(endpoint = "/tags")]
 pub async fn select_tags() -> Result<BTreeMap<String, usize>, ServerFnError> {
-    let db = &*database();
-
-    let query = "
-    LET $tags = SELECT tags FROM post WHERE is_published = true;
-    array::flatten($tags.map(|$t| $t.tags));
-    "
-    .to_owned();
-    let mut query = query_with_retry("select_tags", || async { db.query(&query).await })
-        .await
-        .map_err(database_error)?;
-    let tags = query.take::<Vec<String>>(1).map_err(query_error)?;
-    let mut tag_map = BTreeMap::<String, usize>::new();
-    for tag in tags {
-        *tag_map.entry(tag).or_insert(0) += 1;
+    let db = database();
+    let tags: Vec<Vec<String>> = query_with_retry("select_tags", || async {
+        let query = "SELECT VALUE tags FROM post WHERE is_published = true AND slug != NONE";
+        Ok(db.query(query).await?.take(0)?)
+    })
+    .await
+    .map_err(database_error)?;
+    let mut counts = BTreeMap::new();
+    for tag in tags.into_iter().flatten() {
+        *counts.entry(tag).or_default() += 1;
     }
-
-    Ok(tag_map)
+    Ok(counts)
 }
 
-/// Fetches a single published post by its slug.
-///
-/// The post's content is processed from Markdown to HTML.
-///
-/// # Arguments
-///
-/// * `slug` - A `String` representing the unique slug of the post.
-///
-/// # Returns
-///
-/// A `Result` containing a `Post` on success, [`POST_NOT_FOUND`] if there is no
-/// such published post, or another `ServerFnError` if a database error occurs.
+/// A published post by its slug, with its text as HTML. `None` if there is none.
 #[server(endpoint = "/post")]
-pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
-    use markdown::process_markdown;
-
-    let db = &*database();
-
-    // Validate slug format as secondary defense layer
-    if !is_valid_slug(&slug, MAX_SLUG_LEN) {
-        return Err(ServerFnError::Request(POST_NOT_FOUND.to_owned()));
-    }
-
-    // Use parameterized query to prevent SQL injection
-    let mut query = query_with_retry("select_post", || {
-        let slug = slug.clone();
-        async move {
-            db.query("SELECT *, author.* FROM post WHERE slug = $slug AND is_published = true")
-                .bind(("slug", slug))
-                .await
-        }
+pub async fn select_post(slug: String) -> Result<Option<Post>, ServerFnError> {
+    let db = database();
+    let post: Option<Post> = query_with_retry("select_post", || async {
+        let query = "SELECT title, summary, body, tags, slug, read_time ?? 0 AS read_time,
+                created_at, updated_at, header_image, { name: author.name ?? '' } AS author
+             FROM post WHERE slug = $slug AND is_published = true LIMIT 1";
+        let mut result = db.query(query).bind(("slug", slug.clone())).await?;
+        Ok(result.take(0)?)
     })
     .await
     .map_err(database_error)?;
-    let post: Vec<Post> = query.take(0).map_err(query_error)?;
-    let mut post = match post.first() {
-        Some(first_post) => first_post.clone(),
-        None => {
-            return Err(ServerFnError::Request(POST_NOT_FOUND.to_owned()));
-        }
+    let Some(mut post) = post else {
+        return Ok(None);
     };
-
-    post.body = process_markdown(&post.body)?;
-    // Pages embed this answer, and nobody needs the address to read a post.
-    post.author.email.clear();
-
-    Ok(post)
-}
-
-/// Increments the `total_views` count for a specific post.
-///
-/// # Arguments
-///
-/// * `id` - A `String` representing the unique ID of the post.
-///
-/// # Returns
-///
-/// A `Result` indicating success (`()`) or a `ServerFnError` on failure.
-#[server(endpoint = "/increment_views")]
-pub async fn increment_views(id: String) -> Result<(), ServerFnError> {
-    let db = &*database();
-
-    // Validate id format as secondary defense layer
-    if !is_valid_slug(&id, MAX_SLUG_LEN) {
-        return Err(ServerFnError::new(format!(
-            "Invalid post id format: '{}'",
-            id.chars().take(50).collect::<String>()
-        )));
-    }
-
-    // Use parameterized query to prevent SQL injection
-    // SurrealDB record ID syntax: type:id (e.g., post:abc123)
-    query_with_retry("increment_views", || {
-        let id = id.clone();
-        async move {
-            db.query("UPDATE type::record('post', $id) SET total_views = total_views + 1")
-                .bind(("id", id))
-                .await
-        }
-    })
-    .await
-    .map_err(database_error)?;
-
-    Ok(())
+    post.body = markdown::process_markdown(&post.body).map_err(|error| {
+        tracing::error!(slug, %error, "Markdown of a post not rendered");
+        ServerFnError::new("The post can't be shown")
+    })?;
+    Ok(Some(post))
 }
 
 /// Where the contact form leads once the message is on its way.
 #[cfg(feature = "ssr")]
 const MESSAGE_SENT: &str = "/contact?sent=true";
 
-/// Contact form submission data.
-///
-/// # Security
-/// - The `website` field acts as a honeypot to detect automated bots.
-///   Legitimate users (with browsers) won't see or fill this field.
-/// - If `website` is not empty, the submission is rejected as likely bot traffic.
+/// A message from the contact form.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ContactRequest {
     pub name: String,
     pub email: String,
     pub subject: String,
     pub message: String,
-    /// Honeypot field - should be empty for legitimate submissions.
-    /// Bots often auto-fill all fields, so we check this server-side.
+    /// Hidden from people. Programs that fill in every field give themselves away.
     #[serde(default)]
     pub website: Option<String>,
 }
 
-/// Validates a contact-form email address, returning its normalized (trimmed,
-/// lowercased) form.
-///
-/// Delegates to [`is_valid_email`], the canonical rule in `shared_utils`.
+/// The parts of a message, checked.
 #[cfg(feature = "ssr")]
-fn validate_contact_email(input: &str) -> Result<String, String> {
-    if !is_valid_email(input) {
-        return Err("That email address doesn't look right.".to_string());
-    }
-    Ok(input.trim().to_lowercase())
+#[derive(Debug, PartialEq)]
+struct Letter {
+    name: String,
+    email: String,
+    subject: String,
+    message: String,
 }
 
-/// Sanitizes a required contact-form field: trims, HTML-escapes, and enforces
-/// non-empty plus a maximum length. `field` labels the field in error messages.
 #[cfg(feature = "ssr")]
-fn sanitize_required_field(value: &str, field: &str, max_len: usize) -> Result<String, String> {
-    let value = value.trim();
+impl Letter {
+    /// # Errors
+    ///
+    /// Tells the sender what is wrong with a field.
+    fn new(data: &ContactRequest) -> Result<Self, String> {
+        if !shared_utils::is_valid_email(&data.email) {
+            return Err("That email address doesn't look right.".to_string());
+        }
+        Ok(Self {
+            name: required(&data.name, "Name", 100, &[])?,
+            email: data.email.trim().to_string(),
+            subject: required(&data.subject, "Subject", 200, &[])?,
+            message: required(&data.message, "Message", 5000, &['\n', '\t'])?,
+        })
+    }
+
+    /// The text of the mail. Mail programs show it as it is.
+    fn text(&self) -> String {
+        format!("From: {} ({})\n\n{}\n", self.name, self.email, self.message)
+    }
+}
+
+/// Checks a field and removes the space around it. Of the control characters,
+/// only `allowed` may be in it.
+#[cfg(feature = "ssr")]
+fn required(value: &str, field: &str, longest: usize, allowed: &[char]) -> Result<String, String> {
+    // Browsers send "\r\n" for a line break, but count it as one character.
+    let value = value.replace("\r\n", "\n").trim().to_string();
     if value.is_empty() {
         return Err(format!("{field} is empty."));
     }
-    if value.chars().count() > max_len {
+    if value.chars().count() > longest {
         return Err(format!(
-            "{field} is too long. The limit is {max_len} characters."
+            "{field} is too long. The limit is {longest} characters."
         ));
     }
-    Ok(sanitize_html(value))
+    if value
+        .chars()
+        .any(|c| c.is_control() && !allowed.contains(&c))
+    {
+        return Err(format!("{field} contains a character that can't be sent."));
+    }
+    Ok(value)
 }
 
-/// Handles contact form submissions by sending an email.
+/// Whether the browser sent a plain form, without the app. It is led back to
+/// the page, which a status of its own would prevent.
+#[cfg(feature = "ssr")]
+fn is_plain_form() -> bool {
+    leptos::prelude::use_context::<axum::http::request::Parts>()
+        .and_then(|request| {
+            let accept = request.headers.get(axum::http::header::ACCEPT)?;
+            Some(accept.to_str().ok()?.contains("text/html"))
+        })
+        .unwrap_or_default()
+}
+
+/// Mails a message from the contact form to the site's owner.
 ///
-/// This function constructs an email from the `ContactRequest` data and attempts
-/// to send it using an SMTP transport. It includes an exponential backoff retry
-/// mechanism to enhance reliability in case of transient email sending failures.
+/// # Errors
 ///
-/// SMTP configuration (host, user, password) is loaded from environment variables.
-///
-/// # Security
-///
-/// - All user inputs are sanitized to prevent XSS in email clients
-/// - Email format is validated before processing
-/// - Honeypot field is checked for bot detection
-///
-/// # Arguments
-///
-/// * `data` - A `ContactRequest` struct containing the sender's details and message.
-///
-/// # Returns
-///
-/// A `Result` indicating success (`()`), `ServerFnError::Args` with a sentence for
-/// the sender if a field is not acceptable, or another `ServerFnError` on failure
-/// (e.g., SMTP configuration issues, email sending failures after retries).
+/// `ServerFnError::Args` tells the sender which field to change. Any other error
+/// is ours, and the log has the details.
 #[server(endpoint = "/contact")]
 pub async fn contact(data: ContactRequest) -> Result<(), ServerFnError> {
-    use lettre::{
-        AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor,
-        message::header::ContentType, transport::smtp::authentication::Credentials,
-    };
-    use std::env;
-
-    // Anti-bot protection: Validate honeypot field.
-    // Legitimate users won't see or fill this field, but bots often auto-fill all fields.
-    if let Some(ref website) = data.website
-        && !website.is_empty()
-    {
-        tracing::warn!("Contact form rejected: honeypot field was filled (likely bot)");
-        // Return success to avoid tipping off bots - they think it worked
+    if data.website.as_ref().is_some_and(|text| !text.is_empty()) {
+        tracing::warn!("Contact message dropped: a program filled in the hidden field");
+        // Looks like success, so that the program doesn't try something else.
         leptos_axum::redirect(MESSAGE_SENT);
         return Ok(());
     }
+    let letter = Letter::new(&data).map_err(|problem| {
+        if !is_plain_form() {
+            set_status(StatusCode::BAD_REQUEST);
+        }
+        <ServerFnError>::Args(problem)
+    })?;
+    send(&letter).await.map_err(|error| {
+        tracing::error!(error, "Contact message not sent");
+        ServerFnError::new("The message wasn't sent")
+    })?;
+    tracing::info!("Contact message sent");
+    leptos_axum::redirect(MESSAGE_SENT);
+    Ok(())
+}
 
-    // Validate and sanitize all user inputs to prevent XSS in email clients
-    let validated_email = validate_contact_email(&data.email).map_err(<ServerFnError>::Args)?;
+/// Hands a message to the mail server, for the account's own mailbox.
+///
+/// # Errors
+///
+/// Says why, for the log.
+#[cfg(feature = "ssr")]
+async fn send(letter: &Letter) -> Result<(), String> {
+    use core::time::Duration;
+    use lettre::message::{Mailbox, header::ContentType};
+    use lettre::transport::smtp::{self, authentication::Credentials};
+    use lettre::{AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor};
+    use shared_utils::{RetryConfig, retry_async};
 
-    let sanitized_name =
-        sanitize_required_field(&data.name, "Name", 100).map_err(<ServerFnError>::Args)?;
-    let sanitized_subject =
-        sanitize_required_field(&data.subject, "Subject", 200).map_err(<ServerFnError>::Args)?;
-    let sanitized_message =
-        sanitize_required_field(&data.message, "Message", 5000).map_err(<ServerFnError>::Args)?;
-
-    let mailer = AsyncSmtpTransport::<Tokio1Executor>::relay(&env::var("SMTP_HOST")?)?
-        .credentials(Credentials::new(
-            env::var("SMTP_USER")?,
-            env::var("SMTP_PASSWORD")?,
-        ))
+    let setting = |name: &str| match std::env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(value),
+        _ => Err(format!("{name} is not set")),
+    };
+    let (host, user) = (setting("SMTP_HOST")?, setting("SMTP_USER")?);
+    let own: Mailbox = user
+        .parse()
+        .map_err(|error| format!("SMTP_USER is not an email address: {error}"))?;
+    let sender = letter
+        .email
+        .parse()
+        .map_err(|error| format!("Address of the sender: {error}"))?;
+    let mail = Message::builder()
+        .from(own.clone())
+        .to(own)
+        .reply_to(Mailbox::new(Some(letter.name.clone()), sender))
+        .subject(format!("{} - {}", letter.email, letter.subject))
+        .header(ContentType::TEXT_PLAIN)
+        .body(letter.text())
+        .map_err(|error| error.to_string())?;
+    let mailer = AsyncSmtpTransport::<Tokio1Executor>::relay(&host)
+        .map_err(|error| format!("SMTP_HOST: {error}"))?
+        .credentials(Credentials::new(user, setting("SMTP_PASSWORD")?))
+        .timeout(Some(Duration::from_secs(10)))
         .build::<Tokio1Executor>();
 
-    // Build email body using sanitized inputs
-    let email_body = format!(
-        "From: {} ({})\n\nMessage:\n{}",
-        sanitized_name, validated_email, sanitized_message
+    // Only when the server asks for it. After a lost answer, the message may
+    // have been delivered.
+    let delivery = retry_async(
+        "contact_mail",
+        RetryConfig::new(500, 2, 2),
+        smtp::Error::is_transient,
+        || mailer.send(mail.clone()),
     );
-
-    let email = Message::builder()
-        .from(env::var("SMTP_USER")?.parse()?)
-        .to(env::var("SMTP_USER")?.parse()?)
-        .subject(format!("{} - {}", validated_email, sanitized_subject))
-        .header(ContentType::TEXT_PLAIN)
-        .body(email_body)?;
-
-    // Send the email with exponential backoff (200ms base, 10s cap, 3 attempts),
-    // sharing the same retry/logging path as every database operation.
-    match retry_async("contact_email", RetryConfig::new(200, 10, 3), || async {
-        mailer.send(email.clone()).await
-    })
-    .await
-    {
-        Ok(response) => {
-            tracing::info!("Email sent successfully: {response:?}");
-            leptos_axum::redirect(MESSAGE_SENT);
-            Ok(())
-        }
-        Err(email_err) => {
-            tracing::error!("Failed to send email after retries: {email_err:?}");
-            Err(ServerFnError::from(email_err))
-        }
+    match tokio::time::timeout(Duration::from_secs(20), delivery).await {
+        Ok(result) => result.map(drop).map_err(|error| error.to_string()),
+        Err(_) => Err("The mail server didn't answer".to_string()),
     }
 }
 
-/// Fetches a list of published references from the database.
-///
-/// References are ordered by creation date (descending).
-///
-/// # Returns
-///
-/// A `Result` containing a `Vec<Reference>` on success, or a `ServerFnError` on failure.
+/// Lists published projects, newest first.
 #[server(endpoint = "/references")]
 pub async fn select_references() -> Result<Vec<Reference>, ServerFnError> {
-    let db = &*database();
-
-    let query_str = "SELECT * from reference WHERE is_published = true ORDER BY created_at DESC;";
-    let mut query = query_with_retry("select_references", || async { db.query(query_str).await })
-        .await
-        .map_err(database_error)?;
-    let references = query.take::<Vec<Reference>>(0).map_err(query_error)?;
-    Ok(references)
+    let db = database();
+    query_with_retry("select_references", || async {
+        let query = "SELECT * FROM reference WHERE is_published = true ORDER BY created_at DESC";
+        Ok(db.query(query).await?.take(0)?)
+    })
+    .await
+    .map_err(database_error)
 }
 
 /// The GitHub repository a URL points into, as `https://github.com/owner/name`
-/// in lower case. `None` for anything else.
+/// in lower case, like the field `repository` of an activity. `None` for
+/// anything else.
 #[cfg(feature = "ssr")]
 fn github_repo(url: &str) -> Option<String> {
     let url = url.trim().to_lowercase();
@@ -422,217 +314,196 @@ fn github_repo(url: &str) -> Option<String> {
     Some(format!("https://github.com/{owner}/{name}"))
 }
 
-/// The newest activities whose source is in each reference's repository, keyed
-/// by the reference's URL. References without any are left out.
+/// The newest activities whose source is in each project's repository, keyed
+/// by the project's URL. Projects without any are left out.
 #[cfg(feature = "ssr")]
-async fn query_project_activities<C: surrealdb::Connection>(
-    db: &surrealdb::Surreal<C>,
-) -> Result<BTreeMap<String, Vec<Activity>>, Box<surrealdb::Error>> {
+async fn query_project_activities<C: Connection>(
+    db: &Surreal<C>,
+) -> Result<BTreeMap<String, Vec<Activity>>, db::Error> {
     let urls: Vec<String> = db
         .query("SELECT VALUE url FROM reference WHERE is_published = true")
-        .await
-        .map_err(Box::new)?
-        .take(0)
-        .map_err(Box::new)?;
+        .await?
+        .take(0)?;
     let (urls, repos): (Vec<String>, Vec<String>) = urls
         .into_iter()
         .filter_map(|url| github_repo(&url).map(|repo| (url, repo)))
         .unzip();
-    let activities: Vec<Vec<Activity>> = db
+    let activities: Vec<Vec<ActivityRow>> = db
         .query(
             "RETURN $repos.map(|$repo| (
-                SELECT * FROM activity
-                WHERE string::starts_with(string::lowercase(source ?? '') + '/', $repo + '/')
+                SELECT * FROM activity WHERE repository = $repo
                 ORDER BY created_at DESC LIMIT $limit
             ))",
         )
         .bind(("repos", repos))
         .bind(("limit", ACTIVITIES_PER_PROJECT))
-        .await
-        .map_err(Box::new)?
-        .take(0)
-        .map_err(Box::new)?;
+        .await?
+        .take(0)?;
     Ok(urls
         .into_iter()
         .zip(activities)
-        .filter(|(_, activities)| !activities.is_empty())
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(url, rows)| (url, rows.into_iter().map(Activity::from).collect()))
         .collect())
 }
 
-/// Fetches the latest activities of each published project on GitHub.
-///
-/// # Returns
-///
-/// Activities by [`Reference::url`], newest first, or a `ServerFnError` on failure.
+/// The latest activities of each published project on GitHub, newest first, by
+/// [`Reference::url`].
 #[server(prefix = "/api", endpoint = "project_activities", input = GetUrl)]
 pub async fn select_project_activities() -> Result<BTreeMap<String, Vec<Activity>>, ServerFnError> {
-    let db = &*database();
-    query_with_retry("select_project_activities", || query_project_activities(db))
-        .await
-        .map_err(database_error)
+    let db = database();
+    query_with_retry("select_project_activities", || {
+        query_project_activities(&db)
+    })
+    .await
+    .map_err(database_error)
 }
 
-/// Inserts an `Activity` record using SurrealDB's native API.
-///
-/// Generic over the connection type so the same insert logic serves both the
-/// production `Surreal<Client>` path and the in-memory `Surreal<Any>` used in
-/// tests. When `activity.id` is set it is converted to a `RecordId` and used as
-/// the record key; otherwise the record is created in the `activity` table.
+/// One page of activities, newest first.
 #[cfg(feature = "ssr")]
-async fn insert_activity<C: surrealdb::Connection>(
-    db: &surrealdb::Surreal<C>,
-    activity: Activity,
-) -> Result<(), Box<surrealdb::Error>> {
-    let _: Option<Activity> = if let Some(id) = activity.id.clone() {
-        // The id is specified in the create call, so drop it from the content.
-        let mut content_activity = activity.clone();
-        content_activity.id = None;
-
-        db.create::<Option<Activity>>(id)
-            .content(content_activity)
-            .await
-            .map_err(Box::new)?
-    } else {
-        db.create::<Option<Activity>>("activity")
-            .content(activity)
-            .await
-            .map_err(Box::new)?
-    };
-    Ok(())
-}
-
-/// Fetches one page of activity records, newest first. Shared by the
-/// `select_activities` server function and the tests (mirrors `insert_activity`).
-#[cfg(feature = "ssr")]
-async fn query_activities_page<C: surrealdb::Connection>(
-    db: &surrealdb::Surreal<C>,
+async fn query_activities_page<C: Connection>(
+    db: &Surreal<C>,
     page: usize,
-) -> Result<Vec<Activity>, Box<surrealdb::Error>> {
-    let start = page * ACTIVITIES_PER_PAGE;
-    db.query("SELECT * FROM activity ORDER BY created_at DESC LIMIT $limit START $start")
+) -> Result<Vec<Activity>, db::Error> {
+    let start = page.min(LAST_ACTIVITIES_PAGE) * ACTIVITIES_PER_PAGE;
+    let rows: Vec<ActivityRow> = db
+        .query("SELECT * FROM activity ORDER BY created_at DESC LIMIT $limit START $start")
         .bind(("limit", ACTIVITIES_PER_PAGE))
         .bind(("start", start))
-        .await
-        .map_err(Box::new)?
-        .take(0)
-        .map_err(Box::new)
+        .await?
+        .take(0)?;
+    Ok(rows.into_iter().map(Activity::from).collect())
 }
 
-/// Creates a new activity record in the database.
-///
-/// # Arguments
-///
-/// * `api_key` - Must equal the server's `ACTIVITY_API_KEY`.
-/// * `activity` - The record to create.
-///
-/// # Returns
-///
-/// A `ServerFnError` if the key is wrong or unset, or the database write fails.
-#[server(prefix = "/api/activities", endpoint = "create")]
-pub async fn create_activity(
-    api_key: String,
-    activity: crate::types::Activity,
-) -> Result<(), ServerFnError> {
-    // Verify the caller-supplied API key against the server-side secret.
-    let expected_key = std::env::var("ACTIVITY_API_KEY").unwrap_or_default();
-    if expected_key.is_empty() || api_key != expected_key {
-        return Err(ServerFnError::new(
-            "Forbidden: invalid or missing API key".to_string(),
-        ));
-    }
-
-    let db = &*database();
-
-    query_with_retry("create_activity", || insert_activity(db, activity.clone()))
-        .await
-        .map_err(database_error)
-}
-
-/// Selects activity records from the database with pagination.
-///
-/// This server function constructs a SurrealQL `SELECT` query to fetch a page
-/// of activity records, ordered by creation date. It includes a retry mechanism
-/// for database operations and deserializes the raw SurrealDB `Value`s into
-/// `Activity` structs.
-///
-/// # Arguments
-///
-/// * `page` - The 0-indexed page number of activities to retrieve.
-///
-/// # Returns
-///
-/// A `Result` containing a `Vec<Activity>` on success, or a `ServerFnError` on failure
-/// (e.g., database error, deserialization failure).
+/// Lists activities, newest first, [`ACTIVITIES_PER_PAGE`] at a time. The first
+/// page is 0.
 #[server(prefix = "/api", endpoint = "activities", input = GetUrl)]
 pub async fn select_activities(
     #[server(default)] page: usize,
-) -> Result<Vec<crate::types::Activity>, ServerFnError> {
-    let db = &*database();
+) -> Result<Vec<Activity>, ServerFnError> {
+    let db = database();
+    query_with_retry("select_activities", || query_activities_page(&db, page))
+        .await
+        .map_err(database_error)
+}
 
-    let activities: Vec<Activity> = query_with_retry("select_activities", || async {
-        query_activities_page(db, page).await
-    })
-    .await
-    .map_err(database_error)?;
+/// Whether `supplied` is the key. Takes as long for a nearly right key as for a
+/// wrong one. Without an expected key, none is right.
+#[cfg(feature = "ssr")]
+fn key_accepted(expected: &str, supplied: &str) -> bool {
+    let differences = expected
+        .bytes()
+        .zip(supplied.bytes())
+        .fold(0, |differences, (a, b)| differences | (a ^ b));
+    !expected.is_empty()
+        && expected.len() == supplied.len()
+        && core::hint::black_box(differences) == 0
+}
 
-    Ok(activities)
+/// Adds a note.
+///
+/// # Errors
+///
+/// Answers 403 unless `api_key` is the server's `ACTIVITY_API_KEY`. After a
+/// database error the note may still be saved once the connection returns, so
+/// the error names its record.
+#[server(prefix = "/api/activities", endpoint = "create")]
+pub async fn create_activity(api_key: String, activity: NewActivity) -> Result<(), ServerFnError> {
+    use surrealdb::types::{RecordId, RecordIdKey, ToSql as _};
+
+    let expected = std::env::var("ACTIVITY_API_KEY").unwrap_or_default();
+    if expected.is_empty() {
+        tracing::error!("ACTIVITY_API_KEY is not set, so every new activity is refused");
+    }
+    if !key_accepted(&expected, &api_key) {
+        set_status(StatusCode::FORBIDDEN);
+        return Err(ServerFnError::new("The API key is missing or wrong"));
+    }
+
+    // Chosen here, so that a retry can't save the note twice.
+    let id = RecordId::new("activity", RecordIdKey::rand());
+    let name = id.to_sql();
+    let row = ActivityRow {
+        id,
+        content: activity.content,
+        tags: activity.tags,
+        source: activity.source,
+        created_at: activity.created_at,
+    };
+    db::save_activities(&database(), vec![row])
+        .await
+        .map_err(|_| {
+            ServerFnError::new(format!(
+                "The database didn't answer. The note may still be saved, as {name}"
+            ))
+        })
 }
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use surrealdb::Surreal;
-    use surrealdb::engine::any::Any;
+    use crate::db::tests::database;
     use surrealdb::types::RecordId;
 
-    // Slug, tag and email rules are tested in `shared_utils`.
+    fn message(text: &str) -> ContactRequest {
+        ContactRequest {
+            name: " Ada O'Hara ".to_string(),
+            email: " Ada@Example.com ".to_string(),
+            subject: "Hi".to_string(),
+            message: text.to_string(),
+            website: None,
+        }
+    }
 
     #[test]
-    fn contact_fields_are_normalized_and_bounded() {
+    fn a_message_arrives_as_it_was_typed() {
+        let letter =
+            Letter::new(&message("I'm <b>here</b>:\r\n\thttps://example.com/?a&b")).unwrap();
         assert_eq!(
-            validate_contact_email("  Ada@Example.COM ").as_deref(),
-            Ok("ada@example.com")
+            letter.text(),
+            "From: Ada O'Hara (Ada@Example.com)\n\n\
+             I'm <b>here</b>:\n\thttps://example.com/?a&b\n"
         );
-        assert!(validate_contact_email("not-an-email").is_err());
-
-        assert_eq!(
-            sanitize_required_field(" <b>Hi</b> ", "Name", 100).as_deref(),
-            Ok(sanitize_html("<b>Hi</b>").as_str())
-        );
-        assert!(
-            !sanitize_required_field("<b>", "Name", 100)
-                .unwrap()
-                .contains('<')
-        );
-        assert!(sanitize_required_field("   ", "Name", 100).is_err());
-        assert!(sanitize_required_field("abcdef", "Name", 5).is_err());
-        // The limit is in characters as typed, like the field's `maxlength`.
-        assert!(sanitize_required_field("é<&'\"", "Name", 5).is_ok());
     }
 
-    /// In-memory database with the real `activity` table definition.
-    async fn activity_db() -> Surreal<Any> {
-        let db: Surreal<Any> = Surreal::init();
-        db.connect("memory").await.unwrap();
-        db.use_ns("test").use_db("test").await.unwrap();
-        db.query("DEFINE TABLE activity SCHEMALESS; DEFINE TABLE reference SCHEMALESS")
-            .await
-            .unwrap();
-        db
+    #[test]
+    fn unacceptable_fields_are_named() {
+        let problem = |change: fn(&mut ContactRequest)| {
+            let mut data = message("Hi");
+            change(&mut data);
+            Letter::new(&data).unwrap_err()
+        };
+        assert!(problem(|data| data.email = "no".into()).contains("email"));
+        assert!(problem(|data| data.name = " \r\n ".into()).starts_with("Name is empty"));
+        assert!(problem(|data| data.subject = "a\nb".into()).starts_with("Subject contains"));
+        assert!(problem(|data| data.message = "\u{1b}[31m".into()).starts_with("Message contains"));
+        assert!(problem(|data| data.message = "x".repeat(5001)).contains("5000"));
+        // Characters, not bytes, and a line break is one of them.
+        assert!(Letter::new(&message(&"é\r\n".repeat(2500))).is_ok());
     }
 
-    fn activity(id: &str, content: &str, created_at: &str) -> Activity {
-        Activity {
-            id: Some(RecordId::new("activity", id)),
+    #[test]
+    fn only_the_configured_key_is_accepted() {
+        assert!(key_accepted("secret", "secret"));
+        for supplied in ["", "secre", "secrets", "Secret"] {
+            assert!(!key_accepted("secret", supplied), "{supplied}");
+        }
+        assert!(!key_accepted("", ""), "an unset key must not open the door");
+    }
+
+    fn activity(id: &str, content: &str, created_at: &str) -> ActivityRow {
+        ActivityRow {
+            id: RecordId::new("activity", id),
             content: content.to_string(),
+            tags: vec![],
+            source: None,
             created_at: created_at.to_string().into(),
-            ..Default::default()
         }
     }
 
     #[tokio::test]
     async fn activities_round_trip_unchanged() {
-        let db = activity_db().await;
+        let db = database().await;
         let long = "x".repeat(10_000);
         for (i, (content, tags, source)) in [
             ("plain", vec![], None),
@@ -652,16 +523,31 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let expected = Activity {
+            let expected = ActivityRow {
                 tags: tags.into_iter().map(String::from).collect(),
                 source: source.map(String::from),
                 ..activity(&format!("a{i}"), content, "2023-01-01T12:00:00Z")
             };
-            insert_activity(&db, expected.clone()).await.unwrap();
-
-            let stored: Option<Activity> = db.select(("activity", format!("a{i}"))).await.unwrap();
+            // Twice, as after a lost answer.
+            for _ in 0..2 {
+                db::save_activities(&db, vec![expected.clone()])
+                    .await
+                    .unwrap();
+            }
+            let stored: Option<ActivityRow> =
+                db.select(("activity", format!("a{i}"))).await.unwrap();
             assert_eq!(stored, Some(expected));
         }
+    }
+
+    #[tokio::test]
+    async fn an_activity_without_a_time_is_from_now() {
+        let db = database().await;
+        db::save_activities(&db, vec![activity("a", "Hi", "")])
+            .await
+            .unwrap();
+        let page = query_activities_page(&db, 0).await.unwrap();
+        assert!(page[0].created_at.starts_with("20"), "{page:?}");
     }
 
     #[test]
@@ -690,18 +576,21 @@ mod tests {
 
     #[tokio::test]
     async fn projects_list_only_their_own_latest_activities() {
-        let db = activity_db().await;
+        let db = database().await;
         db.query(
-            "CREATE reference SET url = 'https://github.com/Ada/Engine/', is_published = true;
-             CREATE reference SET url = 'https://github.com/ada/quiet', is_published = true;
-             CREATE reference SET url = 'https://github.com/ada/hidden', is_published = false;
-             CREATE reference SET url = 'https://example.com', is_published = true;",
+            "LET $project = { title: 'P', description: 'D', tags: [], tech_stack: [],
+                 teck_stack_percentage: [], is_published: true };
+             CREATE reference CONTENT $project + { url: 'https://github.com/Ada/Engine/' };
+             CREATE reference CONTENT $project + { url: 'https://github.com/ada/quiet' };
+             CREATE reference CONTENT $project + { url: 'https://github.com/ada/hidden',
+                 is_published: false };
+             CREATE reference CONTENT $project + { url: 'https://example.com' };",
         )
         .await
         .unwrap()
         .check()
         .unwrap();
-        for (i, source) in [
+        let rows = [
             Some("https://github.com/ada/engine"),
             Some("https://github.com/ada/engine/pull/1"),
             Some("https://github.com/Ada/engine/pull/2"),
@@ -712,17 +601,16 @@ mod tests {
         ]
         .into_iter()
         .enumerate()
-        {
-            let row = Activity {
-                source: source.map(String::from),
-                ..activity(
-                    &format!("a{i}"),
-                    &i.to_string(),
-                    &format!("2023-01-0{}T00:00:00Z", i + 1),
-                )
-            };
-            insert_activity(&db, row).await.unwrap();
-        }
+        .map(|(i, source)| ActivityRow {
+            source: source.map(String::from),
+            ..activity(
+                &format!("a{i}"),
+                &i.to_string(),
+                &format!("2023-01-0{}T00:00:00Z", i + 1),
+            )
+        })
+        .collect();
+        db::save_activities(&db, rows).await.unwrap();
 
         let by_url = query_project_activities(&db).await.unwrap();
         let contents: Vec<(&str, Vec<&str>)> = by_url
@@ -741,32 +629,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn activity_without_id_gets_one() {
-        let db = activity_db().await;
-        let mut unsaved = activity("ignored", "auto", "2023-01-01T12:00:00Z");
-        unsaved.id = None;
-        insert_activity(&db, unsaved).await.unwrap();
-
-        let page = query_activities_page(&db, 0).await.unwrap();
-        assert_eq!(page.len(), 1);
-        assert!(page[0].id.is_some());
-    }
-
-    #[tokio::test]
     async fn activity_pages_are_newest_first() {
-        let db = activity_db().await;
+        let db = database().await;
         assert!(query_activities_page(&db, 0).await.unwrap().is_empty());
 
         let total = ACTIVITIES_PER_PAGE + 3;
-        for i in 0..total {
-            let created_at = format!("2023-01-01T12:{i:02}:00Z");
-            insert_activity(&db, activity(&format!("a{i}"), &i.to_string(), &created_at))
-                .await
-                .unwrap();
-        }
+        let rows = (0..total)
+            .map(|i| {
+                activity(
+                    &format!("a{i}"),
+                    &i.to_string(),
+                    &format!("2023-01-01T12:{i:02}:00Z"),
+                )
+            })
+            .collect();
+        db::save_activities(&db, rows).await.unwrap();
 
         let mut seen = Vec::new();
-        for (page, expected_len) in [(0, ACTIVITIES_PER_PAGE), (1, 3), (2, 0)] {
+        for (page, expected_len) in [(0, ACTIVITIES_PER_PAGE), (1, 3), (2, 0), (usize::MAX, 0)] {
             let rows = query_activities_page(&db, page).await.unwrap();
             assert_eq!(rows.len(), expected_len, "page {page}");
             seen.extend(rows.into_iter().map(|a| a.content));

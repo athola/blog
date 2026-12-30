@@ -9,12 +9,13 @@ use leptos_meta::{Title, TitleProps};
 
 use crate::api::{ACTIVITIES_PER_PAGE, select_activities};
 use crate::components::{date, load_failed, page_head, when_loaded};
+use crate::lists;
 use crate::types::Activity;
 
 /// Renders the /notes route.
 pub fn component() -> impl IntoView {
     // The first page comes with the document; older ones on request.
-    let first = Resource::new_blocking(|| (), |()| select_activities(0));
+    let first = lists::notes();
     let older = RwSignal::new(Vec::<Activity>::new());
     let pages_loaded = RwSignal::new(1_usize);
     let last_page_full = RwSignal::new(true);
@@ -96,7 +97,7 @@ pub fn component() -> impl IntoView {
 /// A note with its date alongside.
 pub fn row(note: Activity) -> impl IntoView {
     let created = date::component(&note.created_at, true);
-    let origin = note.origin();
+    let origin = note.origin;
     let tags = note.tags.join(", ");
     let source_label = if note.announces_post() {
         "Read the post"
@@ -107,7 +108,7 @@ pub fn row(note: Activity) -> impl IntoView {
     article().class("entry").child((
         div().child((
             created,
-            origin.map(|origin| p().class("soft").child(origin)),
+            origin.map(|origin| p().class("soft").child(origin.name())),
         )),
         div().child((
             text(&note),
@@ -119,7 +120,7 @@ pub fn row(note: Activity) -> impl IntoView {
 
 /// The note itself. Synced activity links to the original.
 fn text(note: &Activity) -> AnyView {
-    match (note.origin(), &note.source) {
+    match (note.origin, &note.source) {
         (Some(_), Some(href)) => p()
             .child(outbound(href.clone(), note.text().to_string()))
             .into_any(),

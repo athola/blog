@@ -1,32 +1,15 @@
-//! This module defines the core data structures (structs and enums) used throughout
-//! the blog application.
-//!
-//! It includes definitions for `AppState` (for server-side state management),
-//! `Author`, `Post`, `Reference`, and `Activity` records, along with their
-//! serialization/deserialization logic and `Default` implementations.
+//! What pages, server functions and the database exchange.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ssr")]
 use surrealdb::types::{Datetime, Kind, RecordId, RecordIdKey, SurrealValue, Value};
 
+/// What request handlers and server functions share.
 #[cfg(feature = "ssr")]
-use axum::extract::FromRef;
-#[cfg(feature = "ssr")]
-use leptos::config::LeptosOptions;
-#[cfg(feature = "ssr")]
-use surrealdb::Surreal;
-
-#[cfg(feature = "ssr")]
-#[derive(FromRef, Debug, Clone)]
+#[derive(axum::extract::FromRef, Clone, Debug)]
 pub struct AppState {
-    pub db: std::sync::Arc<Surreal<crate::db::Client>>,
-    pub leptos_options: std::sync::Arc<LeptosOptions>,
-}
-
-#[cfg(feature = "ssr")]
-impl FromRef<AppState> for LeptosOptions {
-    fn from_ref(state: &AppState) -> Self {
-        state.leptos_options.as_ref().clone()
-    }
+    pub db: crate::db::Database,
+    pub leptos_options: leptos::config::LeptosOptions,
 }
 
 /// A point in time: a `datetime` in the database, text everywhere else.
@@ -60,6 +43,7 @@ impl From<String> for Timestamp {
     }
 }
 
+#[cfg(feature = "ssr")]
 impl SurrealValue for Timestamp {
     fn kind_of() -> Kind {
         Datetime::kind_of()
@@ -80,140 +64,140 @@ impl SurrealValue for Timestamp {
     }
 }
 
-/// Represents an author of a blog post.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SurrealValue)]
+/// Who wrote a post. The database has more about them, which stays there.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ssr", derive(SurrealValue))]
 pub struct Author {
-    pub id: RecordId,
     pub name: String,
-    pub email: String,
-    pub bio: Option<String>,
-    pub linkedin: Option<String>,
-    pub twitter: Option<String>,
-    pub github: Option<String>,
 }
 
-impl Default for Author {
-    fn default() -> Self {
-        Self {
-            id: RecordId::new("author", "0"),
-            name: String::new(),
-            email: String::new(),
-            bio: None,
-            linkedin: None,
-            twitter: None,
-            github: None,
-        }
-    }
-}
-
-/// Represents a blog post.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SurrealValue)]
+/// A published post.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ssr", derive(SurrealValue))]
 pub struct Post {
-    pub id: RecordId,
     pub title: String,
     pub summary: String,
     pub body: String,
     pub tags: Vec<String>,
     pub author: Author,
+    /// In minutes. Zero if unknown.
     pub read_time: usize,
-    pub total_views: usize,
-    pub slug: Option<String>,
+    pub slug: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-    pub is_published: bool,
     pub header_image: Option<String>,
 }
 
-impl Default for Post {
-    fn default() -> Self {
-        Self {
-            id: RecordId::new("post", "0"),
-            title: String::new(),
-            summary: String::new(),
-            body: String::new(),
-            tags: vec![],
-            author: Author::default(),
-            read_time: 0,
-            total_views: 0,
-            slug: None,
-            created_at: Timestamp::default(),
-            updated_at: Timestamp::default(),
-            is_published: true,
-            header_image: None,
-        }
-    }
-}
-
 /// What a list needs to know about a post: everything but its text and author.
-#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SurrealValue)]
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ssr", derive(SurrealValue))]
 pub struct PostCard {
     pub title: String,
     pub summary: String,
     pub slug: String,
     pub tags: Vec<String>,
+    /// In minutes. Zero if unknown.
     pub read_time: usize,
     pub created_at: Timestamp,
 }
 
-/// Represents a project reference or portfolio item.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SurrealValue)]
+/// A project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ssr", derive(SurrealValue))]
 pub struct Reference {
-    pub id: RecordId,
     pub title: String,
     pub description: String,
     pub url: String,
-    pub tags: Vec<String>,
     pub tech_stack: Vec<String>,
+    /// One for each of `tech_stack`. The database checks that.
     pub teck_stack_percentage: Vec<u8>,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub is_published: bool,
-}
-
-fn unset(timestamp: &Timestamp) -> bool {
-    timestamp.is_empty()
-}
-
-/// Represents an activity record, typically for an activity stream or event log.
-#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SurrealValue)]
-pub struct Activity {
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<RecordId>,
-    pub content: String,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub source: Option<String>,
-    #[serde(default)]
-    #[serde(skip_serializing_if = "unset")]
-    pub created_at: Timestamp,
 }
 
 /// Where the site lives.
 pub const SITE_URL: &str = "https://alexthola.com";
 
-/// Start of the record key of activities synced from GitHub.
-pub const GITHUB_ID_PREFIX: &str = "github-";
-/// Start of the record key of activities synced from X.
-pub const X_ID_PREFIX: &str = "x-";
+/// Another site that activity is synced from.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Origin {
+    GitHub,
+    X,
+}
 
-impl Activity {
-    /// Where a synced activity came from. `None` for notes written here.
+impl Origin {
+    /// What readers know it as.
     #[must_use]
-    pub fn origin(&self) -> Option<&'static str> {
-        let RecordIdKey::String(key) = &self.id.as_ref()?.key else {
-            return None;
-        };
-        if key.starts_with(GITHUB_ID_PREFIX) {
-            Some("GitHub")
-        } else if key.starts_with(X_ID_PREFIX) {
-            Some("X")
-        } else {
-            None
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::X => "X",
         }
     }
 
+    /// How the record keys of its activities start.
+    #[must_use]
+    pub const fn key_prefix(self) -> &'static str {
+        match self {
+            Self::GitHub => "github-",
+            Self::X => "x-",
+        }
+    }
+}
+
+/// A note, the announcement of a post, or something synced from another site.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Activity {
+    pub content: String,
+    pub tags: Vec<String>,
+    pub source: Option<String>,
+    pub created_at: Timestamp,
+    /// Unset for what was written here.
+    pub origin: Option<Origin>,
+}
+
+/// A note to add, as sent to `/api/activities/create`.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NewActivity {
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The time it is added, if empty.
+    #[serde(default)]
+    pub created_at: Timestamp,
+}
+
+/// An activity as it is stored.
+#[cfg(feature = "ssr")]
+#[derive(Debug, Clone, PartialEq, SurrealValue)]
+pub struct ActivityRow {
+    pub id: RecordId,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub source: Option<String>,
+    pub created_at: Timestamp,
+}
+
+#[cfg(feature = "ssr")]
+impl From<ActivityRow> for Activity {
+    fn from(row: ActivityRow) -> Self {
+        let origin = match &row.id.key {
+            RecordIdKey::String(key) => [Origin::GitHub, Origin::X]
+                .into_iter()
+                .find(|origin| key.starts_with(origin.key_prefix())),
+            _ => None,
+        };
+        Self {
+            content: row.content,
+            tags: row.tags,
+            source: row.source,
+            created_at: row.created_at,
+            origin,
+        }
+    }
+}
+
+impl Activity {
     /// Whether the database wrote this note because a post was published.
     #[must_use]
     pub fn announces_post(&self) -> bool {
@@ -232,44 +216,40 @@ impl Activity {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn activity_fills_defaults_and_omits_unset_fields() {
-        let activity: Activity = serde_json::from_value(json!({ "content": "Hi" })).unwrap();
+    fn a_new_activity_needs_only_its_text() {
+        let activity: NewActivity = serde_json::from_value(json!({ "content": "Hi" })).unwrap();
         assert_eq!(
             activity,
-            Activity {
+            NewActivity {
                 content: "Hi".to_string(),
                 ..Default::default()
             }
         );
-        // SurrealDB assigns `id` and `created_at`, so neither may be sent empty.
-        assert_eq!(
-            serde_json::to_value(&activity).unwrap(),
-            json!({ "content": "Hi", "tags": [], "source": null })
-        );
-    }
-
-    #[test]
-    fn activity_rejects_wrong_field_types() {
         let invalid = json!({ "content": 123, "tags": "not-an-array" });
-        assert!(serde_json::from_value::<Activity>(invalid).is_err());
+        assert!(serde_json::from_value::<NewActivity>(invalid).is_err());
     }
 
     #[test]
     fn only_synced_activities_have_an_origin() {
-        let with_id = |key: &str| Activity {
-            id: Some(RecordId::new("activity", key)),
-            ..Default::default()
+        let origin = |key: &str| {
+            Activity::from(ActivityRow {
+                id: RecordId::new("activity", key),
+                content: String::new(),
+                tags: vec![],
+                source: None,
+                created_at: Timestamp::default(),
+            })
+            .origin
         };
-        assert_eq!(with_id("github-1").origin(), Some("GitHub"));
-        assert_eq!(with_id("x-1").origin(), Some("X"));
-        assert_eq!(with_id("post-github-1").origin(), None);
-        assert_eq!(Activity::default().origin(), None);
+        assert_eq!(origin("github-1"), Some(Origin::GitHub));
+        assert_eq!(origin("x-1"), Some(Origin::X));
+        assert_eq!(origin("post-github-1"), None);
     }
 
     #[test]

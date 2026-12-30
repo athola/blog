@@ -31,7 +31,7 @@ const fn figure(name: &'static str, points: usize, steps: usize) -> Figure {
     }
 }
 
-pub const E8: Figure = figure("E8", 240, 30);
+const E8: Figure = figure("E8", 240, 30);
 
 /// Every figure there is a file for.
 pub const ALL: [Figure; 14] = [
@@ -144,8 +144,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn names_keep_their_figure_and_use_every_clear_one() {
-        assert_eq!(for_name("a-post"), for_name("a-post"));
+    fn names_use_every_clear_figure() {
         let used: BTreeSet<_> = (1..=200)
             .map(|n| for_name(&format!("notes-on-topic-{n}")).0.name)
             .collect();
