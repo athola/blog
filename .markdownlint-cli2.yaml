@@ -12,3 +12,4 @@ config:
   MD034: false   # bare URLs
   MD007: false   # unordered list indentation
   MD041: false   # first line heading
+  MD060: false   # table column style

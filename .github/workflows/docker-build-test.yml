@@ -40,8 +40,8 @@ jobs:
 
       - name: Run Hadolint
         env:
-          VERSION: 2.18.0
-          SHA256: 5b4c1223c8490760ac79cc6993233a265c6f939ebd76c6abe86b4780b4753c68
+          VERSION: 2.19.0
+          SHA256: be87c92c3ffa61ebaaa241784b133250fdc024f3c15c3b86a02137d967af599c
         run: |
           hadolint="$RUNNER_TEMP/hadolint"
           curl -fsSL --retry 3 -o "$hadolint" \
@@ -101,7 +101,7 @@ jobs:
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '22'
+          node-version: '26'
           package-manager-cache: false
 
       - name: Test the image
