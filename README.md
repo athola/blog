@@ -120,7 +120,7 @@ graph LR
   [surrealdb.com](https://surrealdb.com/).
 - **`jq`** and **`curl`**: used to apply the migrations.
 - **Node.js**: only for `make lint-md` and `make precommit`, which run
-  `markdownlint-cli2` through `npx`.
+  `markdownlint-cli2` through `npx`, and for `scripts/test_image.sh`.
 
 ### Available commands
 

@@ -38,9 +38,9 @@ Use tokens, never hex values, in components. Write a new token as one
 
 ## Layout
 
-- The header and footer sit on the cover. Pages render inside `main.sheet` and
-  start with `PageHead` (`components/page_head.rs`), which also sets the title
-  and description.
+- The header and footer sit on the cover. Pages render inside `main.sheet`.
+  Most start with `page_head::component` (`components/page_head.rs`), which also
+  sets the description. Each page sets its own `Title`.
 - `columns` with a `rail` for a side list, `department` for a group on the home
   page, `tiles` of `tile` for pictures, `row` for a post, `entry` for a dated
   item, `prose` for long text, `key` for a button.

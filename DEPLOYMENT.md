@@ -26,6 +26,7 @@ The recommended setup for the SurrealDB Droplet uses the provided `cloud-init` s
 -   **Plan**: Basic, $12/month (2GB RAM, 1 vCPU, 50GB SSD). The 1GB plan is not recommended as it can lead to out-of-memory errors.
 -   **Region**: New York (NYC3) or the same region as your App Platform application.
 -   **Authentication**: Add your SSH key.
+-   **Backups**: Enable weekly backups. Rolling back a bad change to the data relies on them.
 -   **User Data**: In the "Advanced Options" section, check "User data" and paste the `cloud-init` script below.
 
 ### Cloud-Init Script
@@ -41,8 +42,11 @@ packages:
   - ufw
   - fail2ban
 runcmd:
-  - curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
-  - tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal
+  # One command, so that a file with the wrong checksum is not installed.
+  - |
+    curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz &&
+    echo "f7d515203ba0010bde3fc6a5706ce7327d356aca293fbba8424d442f5dcb5002  /tmp/surreal.tgz" | sha256sum --check &&
+    tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal
   - chmod 755 /usr/local/bin/surreal
   - rm /tmp/surreal.tgz
   - useradd -r -s /bin/false surrealdb
@@ -121,6 +125,7 @@ NEW=/usr/local/bin/surreal-3.1.5
 
 # 1. Install 3.1.5 beside the old binary.
 curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
+echo "f7d515203ba0010bde3fc6a5706ce7327d356aca293fbba8424d442f5dcb5002  /tmp/surreal.tgz" | sha256sum --check
 mkdir -p /tmp/surreal-3 && tar -xzf /tmp/surreal.tgz -C /tmp/surreal-3
 install -m 755 /tmp/surreal-3/surreal "$NEW"
 
@@ -175,6 +180,7 @@ test -s /root/import-3x.surql
 test -x /root/blog/scripts/apply_migrations.sh
 grep -q 'surrealkv:///var/lib/surrealdb/data$' /root/surrealdb-3x.service
 test ! -e /root/surrealdb-2x.service   # left by an earlier run: roll back first
+test ! -e /var/lib/surrealdb/data   # left by an earlier run: delete it first
 
 # 4. Stop 2.x. Its data in /var/lib/surrealdb/data.db stays where it is.
 cp -a "$UNIT" /root/surrealdb-2x.service
@@ -271,7 +277,8 @@ If you prefer manual Droplet configuration over the cloud-init script, create a 
 ```bash
 ssh root@YOUR_DROPLET_IP
 curl -fsSL https://github.com/surrealdb/surrealdb/releases/download/v3.1.5/surreal-v3.1.5.linux-amd64.tgz -o /tmp/surreal.tgz
-tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal && chmod 755 /usr/local/bin/surreal
+echo "f7d515203ba0010bde3fc6a5706ce7327d356aca293fbba8424d442f5dcb5002  /tmp/surreal.tgz" | sha256sum --check &&
+  tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal && chmod 755 /usr/local/bin/surreal
 ```
 
 **2. Create Service User**

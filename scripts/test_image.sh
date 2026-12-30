@@ -63,16 +63,20 @@ export SURREAL_ADDRESS="http://127.0.0.1:$DB_PORT"
 export SURREAL_NS=test SURREAL_DB=test SURREAL_ROOT_USER=root SURREAL_ROOT_PASS=root
 scripts/apply_migrations.sh
 
-curl -fsS -u root:root -H 'Accept: application/json' \
+created=$(curl -fsS -u root:root -H 'Accept: application/json' \
     -H 'Surreal-NS: test' -H 'Surreal-DB: test' --data-binary @- \
-    "$SURREAL_ADDRESS/sql" <<SQL | jq -e 'all(.[]; .status == "OK")' >/dev/null
+    "$SURREAL_ADDRESS/sql" <<SQL
 CREATE author:test SET name = 'Test', email = 'test@example.com';
 CREATE post:test SET title = '$POST_TITLE', summary = 'A summary', body = 'Text',
     tags = ['test'], author = author:test, is_published = true;
 SQL
+)
+if ! jq -e 'all(.[]; .status == "OK")' <<<"$created" >/dev/null; then
+    echo "error: the test post was refused: $created" >&2
+    exit 1
+fi
 
-# RUST_ENV and the LEPTOS_ settings come from the image itself, so the test
-# fails if the image does not set them.
+# The LEPTOS_ settings come from the image itself, so the test fails without them.
 echo "Starting $image with: $run_command"
 # shellcheck disable=SC2086 # run_command is a command line, not one word
 docker run -d --name "$site" --network "$network" -p "127.0.0.1:$SITE_PORT:8080" \
@@ -88,9 +92,10 @@ wait_for "$site" "http://127.0.0.1:$SITE_PORT/health"
 wait_for "$site" "http://127.0.0.1:$SITE_PORT/ready"
 scripts/check_site.sh "http://127.0.0.1:$SITE_PORT" "$POST_TITLE"
 
-# Development mode would allow this in the content security policy.
+# Development mode would allow the first, and leave out the second.
 headers=$(curl -fsS --max-time 30 -D - -o /dev/null "http://127.0.0.1:$SITE_PORT/")
-if grep -qF "'unsafe-eval'" <<<"$headers"; then
+if grep -qF "'unsafe-eval'" <<<"$headers" ||
+    ! grep -qi '^strict-transport-security:' <<<"$headers"; then
     echo "error: the image serves development security headers" >&2
     exit 1
 fi

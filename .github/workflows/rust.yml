@@ -16,6 +16,7 @@ on:
       - "style/**"
       - "public/**"
       - "scripts/install_surrealdb.sh"
+      - "scripts/lint_tokens.sh"
       # This workflow
       - ".github/workflows/rust.yml"
       - ".github/actions/**"
@@ -27,7 +28,6 @@ on:
 permissions:
   contents: read
 
-# RUSTFLAGS is left unset on purpose: it replaces the flags in .cargo/config.toml
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
@@ -137,7 +137,8 @@ jobs:
         large-build: "true"
 
     - name: Install test tools
-      run: cargo install --locked --quiet cargo-nextest cargo-llvm-cov
+      # Pinned, because a new release can need a newer compiler than this project's
+      run: cargo install --locked --quiet cargo-nextest@0.9.155 cargo-llvm-cov@0.9.4
 
     - name: Run test coverage
       run: |
@@ -153,14 +154,6 @@ jobs:
         path: test-results/coverage/
         retention-days: 7
 
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@4fe8c5f003fae66aa5ebb77cfd3e7bfbbda0b6b0 # v3.1.5
-      with:
-        file: test-results/coverage/lcov.info
-        flags: unittests
-        name: codecov-umbrella
-        fail_ci_if_error: false
-
   clippy:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -174,6 +167,9 @@ jobs:
 
     - name: Check formatting
       run: cargo fmt --all -- --check
+
+    - name: Check that colors are tokens
+      run: ./scripts/lint_tokens.sh
 
     - name: Run clippy
       run: cargo clippy --workspace --all-targets --all-features -- -D warnings

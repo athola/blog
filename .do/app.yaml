@@ -2,8 +2,8 @@
 name: alexthola-blog
 region: nyc
 
-# Main application service — built from Dockerfile on DO App Platform.
-# Source builds on Professional tier get VPC networking for SurrealDB access.
+# The site, built from the Dockerfile. It reaches SurrealDB over public HTTPS, see
+# DEPLOYMENT.md.
 services:
   - name: blog-web
     source_dir: .
@@ -24,12 +24,6 @@ services:
 
     # Port configuration
     http_port: 8080
-
-    # Expose port 8000 for inter-service communication.
-    # VPC access to the SurrealDB droplet is provided by the Professional
-    # tier + Dockerfile source build, not by this setting.
-    internal_ports:
-      - 8000
 
     # Environment variables for SurrealDB connection
     envs:

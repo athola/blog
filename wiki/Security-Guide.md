@@ -8,7 +8,7 @@ To report a vulnerability, see the [Security Policy](../SECURITY.md).
 -   **Rate limit**: Each address may make 100 requests a minute, and send the contact form 10 times in 10 minutes. After that it gets 429 with `Retry-After`. Files under `/pkg`, `/public` and `/fonts` are not counted. The counts are kept in memory, per instance.
 -   **Text on pages**: Leptos escapes text. Post bodies are the exception: they are inserted as HTML, so only people you trust may write posts.
 -   **Queries**: Values are always passed as parameters, never pasted into a query.
--   **Unpublished posts**: No page, feed or endpoint shows them.
+-   **Unpublished posts**: No page, feed or endpoint shows them. The note that announced a post stays when you take the post back. Remove it with `DELETE activity WHERE source = "https://alexthola.com/post/<slug>"`.
 -   **Creating notes over HTTP**: `/api/activities/create` needs the key in `ACTIVITY_API_KEY`. Without that setting every request is refused.
 -   **Messages to visitors**: A failed query or a failed mail is logged. The visitor gets a fixed text.
 
@@ -28,7 +28,7 @@ Droplet backups are weekly on the plan in that guide. Make your own with
 ## Secrets
 
 Local settings go in `.env`, which Git ignores. Production settings are encrypted
-variables in App Platform. `.env.example` lists all of them.
+variables in App Platform. `.env.example` explains them.
 
 `secrets-scan.yml` runs [gitleaks](https://github.com/gitleaks/gitleaks) over the
 whole history on every pull request, on `master` and weekly. Run the same scan

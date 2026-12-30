@@ -153,7 +153,7 @@ the same GitHub repository. Projects without activity are left out.
 
 Create an activity.
 
-- Inputs: `api_key` (required; must equal the server's `ACTIVITY_API_KEY`, or the answer is 403), `activity[content]`, `activity[tags][<n>]`, `activity[source]`
+- Inputs: `api_key` (required; must equal the server's `ACTIVITY_API_KEY`, or the answer is 403), `activity[content]`, `activity[tags][<n>]`, `activity[source]`, `activity[created_at]` (such as `2026-12-30T12:00:00Z`; now, if left out)
 
 ```bash
 curl -sS -X POST \

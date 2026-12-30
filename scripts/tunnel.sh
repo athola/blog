@@ -100,7 +100,7 @@ sed 's/^/[preflight] /' "$PREFLIGHT_LOG" 2>/dev/null | tail -20
 echo "=== SSH PREFLIGHT END (ok=${preflight_ok}) ==="
 
 if [ "$preflight_ok" -ne 1 ]; then
-    echo "ERROR: SSH preflight port-forward failed. Starting app without tunnel (expect HTTP 504 until next deploy)."
+    echo "ERROR: SSH preflight port-forward failed. Starting app without tunnel (expect HTTP 503 until next deploy)."
     exec /app/blog
 fi
 

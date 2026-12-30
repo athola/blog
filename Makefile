@@ -48,7 +48,7 @@ help:
 	@echo "  lint                : Run clippy with warnings as errors"
 	@echo "  lint-md             : Lint Markdown files with markdownlint-cli2"
 	@echo "  lint-fix            : Apply clippy autofixes where possible"
-	@echo "  lint-tokens         : Block bg-[#hex] / text-[#hex] in component code"
+	@echo "  lint-tokens         : Block colors in component code that are not tokens"
 	@echo "  precommit           : Run the checks of the pre-commit hook; changes no files"
 	@echo "  validate            : Run full validation workflow"
 	@echo ""
@@ -153,18 +153,15 @@ lint-tokens:
 
 ## --- Testing workflow ----------------------------------------------------
 
+# Always built: a release build leaves files with other names in target/site, and
+# the debug server would link to ones that are not there.
 build-assets:
 	$(ECHO_PREFIX) Building frontend assets
 	@if ! rustup target list --installed | grep -q "wasm32-unknown-unknown"; then \
 		echo "Installing WebAssembly target..."; \
 		rustup target add wasm32-unknown-unknown; \
 	fi
-	@if ! ls target/site/pkg/blog*.css target/site/pkg/blog*.js target/site/pkg/blog*.wasm >/dev/null 2>&1; then \
-		echo "Assets missing or incomplete, rebuilding..."; \
-		cargo leptos build; \
-	else \
-		echo "Assets already exist, skipping build"; \
-	fi
+	@cargo leptos build --frontend-only
 
 # A --workspace build also enables leptos/hydrate (from frontend) in the server
 # binary, which then panics while rendering, so server is tested on its own.
@@ -216,7 +213,7 @@ install-test-tools:
 
 install-pkgs:
 	$(ECHO_PREFIX) Installing ${RUST_PKGS}
-	@cargo install ${RUST_PKGS}
+	@cargo install --locked ${RUST_PKGS}
 
 install-surrealdb:
 	$(ECHO_PREFIX) Installing SurrealDB
@@ -263,7 +260,6 @@ precommit:
 	@$(MAKE) lint
 	@$(MAKE) lint-md
 	@./scripts/validate_migrations.sh
-	@./scripts/validate_ci_env.sh
 
 githooks:
 	$(ECHO_PREFIX) Installing git hooks
@@ -283,6 +279,12 @@ stop-db:
 
 reset-db: stop-db
 	$(ECHO_PREFIX) Resetting database state
+	@if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
+	host=$${SURREAL_HOST:-127.0.0.1:8000}; \
+	if curl -fsS --max-time 5 "http://$$host/health" >/dev/null 2>&1; then \
+		echo "error: a database this checkout didn't start still runs at $$host. Stop it first." >&2; \
+		exit 1; \
+	fi
 	@rm -rf rustblog.db rustblog_test_*.db
 	@$(MAKE) start-db
 

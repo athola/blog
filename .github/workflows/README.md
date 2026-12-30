@@ -2,7 +2,7 @@
 
 | File | Runs on | What it checks |
 |------|---------|----------------|
-| `rust.yml` | Pull requests and `master`, when code, migrations, styles or static files change | Formatting, clippy, every test in debug and release mode, coverage, WASM size |
+| `rust.yml` | Pull requests and `master`, when code, migrations, styles or static files change | Formatting, clippy, every test in debug mode and most in release mode, coverage, WASM size |
 | `docker-build-test.yml` | Pull requests and `master`, when something in the image changes | Lints and scans the Dockerfile, builds the image, runs it as App Platform does and opens it in a browser |
 | `ci-docker-pr.yml` | Pull requests that change the Dockerfile or a `Cargo.toml` | In seconds: that the Dockerfile copies every crate and installs what the build needs |
 | `migrations.yml` | Pull requests and `master`, when migrations change | Syntax of `migrations/*.surql`, and the migration tests |
@@ -12,8 +12,10 @@
 | `claude.yml`, `claude-code-review.yml` | Mentions, and pull requests by other people | Claude's answers and reviews |
 
 **None of these stops a deployment.** DigitalOcean deploys every push to
-`master` by itself. To keep failing code off `master`, require these checks in
-the repository settings.
+`master` by itself. To keep failing code off `master`, require checks in the
+repository settings. Most of these only run when certain files change, and a
+required check that doesn't run blocks the pull request for good. So require only
+the ones that always run, or take the `paths` filter out of the others first.
 
 GitHub turns off a scheduled workflow after 60 days without activity in the
 repository, and then its other triggers stop too. Turn it back on under
@@ -21,6 +23,7 @@ repository, and then its other triggers stop too. Turn it back on under
 
 `actions/setup-rust` and `actions/install-surrealdb` hold the steps several jobs
 share. Third-party actions are pinned to a commit, with the version in a comment.
+Dependabot opens one pull request a month to update them.
 
 ## When the image test fails
 

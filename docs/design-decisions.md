@@ -94,8 +94,7 @@ load, and nothing on the page will say so.
 ## Rules
 
 - Everything is left-aligned. Long text stays under about 75 characters a line.
-- A thick rule opens a department. A thin one separates rows of a list. Neither
-  is used for anything else.
+- A thick rule opens a section. A thin one separates rows. Neither is decoration.
 - Only things you can press have a hard edge under them. No soft shadows, no
   gradients, no cards.
 - Nothing moves until someone presses something.
@@ -107,8 +106,10 @@ load, and nothing on the page will say so.
 - Dates are written out, as in "April 29, 2026". The API returns ISO timestamps
   and `components/date.rs` formats them.
 - Messages say what happened and what to do next. An empty list and a failed
-  request are different messages, and a failed one answers with status 503.
-- Colors come from tokens. `make lint-tokens` rejects `bg-[#hex]` in components.
+  request are different messages, and a failed one answers with status 503. The
+  one exception is the list of related posts below a post, which is left out.
+- Colors come from tokens. `make lint-tokens` rejects others in components.
+  The stylesheet has a class for each part, and no utility classes.
 - Links to feeds and `raw.md` need `rel="external"`, or the router treats them as
   pages and shows a 404.
 - Addresses of posts, `/contact` and `/references` must not change. `/activity`

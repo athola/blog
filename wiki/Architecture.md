@@ -23,7 +23,7 @@
 | `frontend` | Starts `app` in the browser. |
 | `server` | The Axum server. See below. |
 | `markdown` | Turns Markdown into HTML, with highlighted code and KaTeX math. |
-| `shared_utils` | Retries, and escaping text for HTML. |
+| `shared_utils` | Retries. |
 
 The server is split by task:
 
@@ -58,7 +58,8 @@ store it twice.
 
 The database rows, the API and the pages share their types, so a changed field is
 a compile error and not a bug in the browser. The application builds with Cargo
-alone; Node.js is only used to lint Markdown.
+alone; Node.js is only used to lint Markdown and for the browser
+test.
 
 ### SurrealDB
 

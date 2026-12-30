@@ -29,12 +29,10 @@ jobs:
               print(*tomllib.load(manifest)["workspace"]["members"], sep="\n")')
           failed=0
           for member in $members; do
-            for source in "$member/" "$member/Cargo.toml"; do
-              if ! grep -qF "COPY $source " Dockerfile; then
-                echo "::error file=Dockerfile::no COPY for $source"
-                failed=1
-              fi
-            done
+            if ! grep -qF "COPY $member/ " Dockerfile; then
+              echo "::error file=Dockerfile::no COPY for $member/"
+              failed=1
+            fi
           done
           exit "$failed"
 

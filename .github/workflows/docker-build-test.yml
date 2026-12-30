@@ -124,7 +124,7 @@ jobs:
           expected = {
               "dockerfile_path": "Dockerfile",
               "http_port": 8080,
-              # App Platform ignores the CMD in the Dockerfile
+              # Without it App Platform runs the CMD in the Dockerfile, the tunnel wrapper
               "run_command": "/app/blog",
           }
           errors = [f"{key} is {web.get(key)!r}, not {value!r}"

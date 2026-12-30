@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that a running site shows a post and that every asset it links loads.
-# An error page also answers 200, so the status of the home page proves nothing.
+# A page without posts also answers 200, so the status alone proves nothing.
 #
 # Usage: scripts/check_site.sh BASE_URL POST_TITLE
 set -euo pipefail
@@ -19,7 +19,7 @@ asset_paths() {
     grep -oE "/(pkg|fonts|public)/[^\"'()<>&; \\]+" | sort -u
 }
 
-assets=$(asset_paths <<<"$page")
+assets=$(asset_paths <<<"$page" || true)
 for extension in css js wasm; do
     if ! grep -qE "^/pkg/.+\.$extension$" <<<"$assets"; then
         echo "error: the home page links no .$extension file under /pkg/" >&2
