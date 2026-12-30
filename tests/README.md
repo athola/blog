@@ -2,7 +2,7 @@
 
 | Suite | Location | Needs | Run |
 |---|---|---|---|
-| Unit | beside the code in each crate | nothing | `cargo test --workspace --lib --bins` |
+| Unit | beside the code in each crate | nothing | `cargo test --workspace --exclude frontend --lib --bins` |
 | Migrations | `tests/migration_core_tests.rs` | nothing (in-memory SurrealDB) | `make test-migrations` |
 | Server | `server/tests/server_integration_tests.rs` | `surreal` 3.1+ on `PATH` | `make test-server-integration` |
 

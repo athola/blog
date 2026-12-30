@@ -141,8 +141,9 @@ jobs:
 
     - name: Run test coverage
       run: |
+        # frontend has no tests, and its hydrate feature breaks the server tests
         mkdir -p test-results/coverage
-        cargo llvm-cov nextest --workspace --lcov --output-path test-results/coverage/lcov.info
+        cargo llvm-cov nextest --workspace --exclude frontend --lcov --output-path test-results/coverage/lcov.info
         cargo llvm-cov report --html --output-dir test-results/coverage
 
     - name: Upload coverage reports

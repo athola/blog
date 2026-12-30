@@ -183,11 +183,11 @@ test-migrations:
 
 test-report: install-test-tools
 	$(ECHO_PREFIX) Running nextest CI profile
-	@cargo nextest run --workspace --profile ci
+	@cargo nextest run --workspace --exclude frontend --profile ci
 
 test-email: install-test-tools
 	$(ECHO_PREFIX) Running email-focused tests
-	@cargo nextest run --workspace -- email
+	@cargo nextest run --workspace --exclude frontend -- email
 
 # "functions have mismatched data" warnings are expected: generic and inline
 # functions are compiled into several crates.
@@ -195,13 +195,13 @@ test-coverage: install-test-tools
 	$(ECHO_PREFIX) Generating lcov coverage report
 	@mkdir -p test-results/coverage
 	@cargo llvm-cov clean --workspace
-	@cargo llvm-cov nextest --workspace --lib --bins --lcov --output-path test-results/coverage/lcov.info
+	@cargo llvm-cov nextest --workspace --exclude frontend --lib --bins --lcov --output-path test-results/coverage/lcov.info
 	@echo "Coverage report: test-results/coverage/lcov.info"
 
 test-coverage-html: install-test-tools
 	$(ECHO_PREFIX) Generating HTML coverage report
 	@cargo llvm-cov clean --workspace
-	@cargo llvm-cov nextest --workspace --lib --bins --html --output-dir test-results/coverage
+	@cargo llvm-cov nextest --workspace --exclude frontend --lib --bins --html --output-dir test-results/coverage
 	@echo "Coverage report: test-results/coverage/html/index.html"
 
 clean-test-artifacts:
