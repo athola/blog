@@ -6,7 +6,7 @@
 use leptos::{
     ev,
     form::ActionForm,
-    html::{a, button, div, input, label, p, textarea},
+    html::{P, a, button, div, input, label, p, textarea},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
@@ -21,6 +21,13 @@ pub fn component() -> impl IntoView {
     // The server leads here once the message is on its way.
     let query = use_query_map();
     let sent = Memo::new(move |_| query.with(|query| query.get("sent").is_some()));
+    // The form had the focus, and it is gone once the message is sent.
+    let confirmation = NodeRef::<P>::new();
+    Effect::new(move |_| {
+        if let Some(confirmation) = confirmation.get() {
+            let _ = confirmation.focus();
+        }
+    });
 
     (
         Title(TitleProps::builder().text("Contact | Alex Thola").build()),
@@ -31,7 +38,9 @@ pub fn component() -> impl IntoView {
         move || {
             if sent.get() {
                 p().class("notice")
+                    .node_ref(confirmation)
                     .attr("role", "status")
+                    .attr("tabindex", "-1")
                     .child("Message sent. I'll reply by email.")
                     .into_any()
             } else {
@@ -99,7 +108,7 @@ fn problem(error: ServerFnError) -> impl IntoView {
             format!("Your message wasn't sent. {reason} Change that and send it again.").into_any()
         }
         _ => (
-            "Your message wasn't sent, and it isn't your fault. Try again in a minute, or reach me on ",
+            "Your message wasn't sent, and it isn't your fault. Try again later, or reach me on ",
             a().href("https://www.linkedin.com/in/alexthola")
                 .child("LinkedIn"),
             ".",

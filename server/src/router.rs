@@ -86,7 +86,6 @@ pub fn router(state: AppState, ready: Ready, is_production: bool) -> Router {
         // The last layer sees a request first.
         .layer(from_fn_with_state(RateLimits::default(), limit_requests))
         .layer(from_fn(redirect_www))
-        .layer(from_fn_with_state(is_production, security_headers))
         .layer(
             // At this level, so that errors in the log name their request.
             TraceLayer::new_for_http().make_span_with(DefaultMakeSpan::new().level(Level::INFO)),
@@ -97,6 +96,7 @@ pub fn router(state: AppState, ready: Ready, is_production: bool) -> Router {
         ))
         .layer(from_fn_with_state(ready, wait_for_database))
         .route("/health", get(health))
+        .layer(from_fn_with_state(is_production, security_headers))
         .with_state(state)
 }
 
@@ -175,6 +175,7 @@ mod tests {
             let response = send(&starting, "GET", path).await;
             assert_eq!(response.status(), 503, "{path}");
             assert_eq!(header(&response, "retry-after"), Some("5"));
+            assert_eq!(header(&response, "x-frame-options"), Some("DENY"));
         }
         assert_eq!(send(&site(true, true), "GET", "/ready").await.status(), 200);
     }
@@ -182,12 +183,21 @@ mod tests {
     #[tokio::test]
     async fn every_answer_has_the_security_headers() {
         let production = site(true, true);
-        for (path, status) in [("/about", 200), ("/no-such-page", 404), ("/activity", 308)] {
+        for (path, status) in [
+            ("/about", 200),
+            ("/no-such-page", 404),
+            ("/activity", 308),
+            ("/health", 200),
+        ] {
             let response = send(&production, "GET", path).await;
             assert_eq!(response.status(), status, "{path}");
             assert_eq!(header(&response, "x-frame-options"), Some("DENY"), "{path}");
             let policy = header(&response, "content-security-policy").unwrap();
             assert!(!policy.contains("'unsafe-eval'"), "{policy}");
+            assert!(policy.contains("script-src 'self'"), "{policy}");
+            assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+            let sniffing = header(&response, "x-content-type-options");
+            assert_eq!(sniffing, Some("nosniff"), "{path}");
             assert_eq!(
                 header(&response, "strict-transport-security"),
                 Some("max-age=31536000"),

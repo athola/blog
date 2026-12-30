@@ -15,6 +15,8 @@ use crate::{
 #[cfg(feature = "ssr")]
 use axum::http::StatusCode;
 #[cfg(feature = "ssr")]
+use lettre::Address;
+#[cfg(feature = "ssr")]
 use surrealdb::{Connection, Surreal};
 
 use crate::types::{Activity, NewActivity, Post, PostCard, Reference};
@@ -140,7 +142,7 @@ pub struct ContactRequest {
 #[derive(Debug, PartialEq)]
 struct Letter {
     name: String,
-    email: String,
+    email: Address,
     subject: String,
     message: String,
 }
@@ -151,12 +153,17 @@ impl Letter {
     ///
     /// Tells the sender what is wrong with a field.
     fn new(data: &ContactRequest) -> Result<Self, String> {
-        if !shared_utils::is_valid_email(&data.email) {
-            return Err("That email address doesn't look right.".to_string());
-        }
+        // Every mail server takes ASCII, and visitors have no address without a dot.
+        let email = data
+            .email
+            .trim()
+            .parse::<Address>()
+            .ok()
+            .filter(|address| address.domain().contains('.') && data.email.is_ascii())
+            .ok_or("That email address doesn't look right.")?;
         Ok(Self {
             name: required(&data.name, "Name", 100, &[])?,
-            email: data.email.trim().to_string(),
+            email,
             subject: required(&data.subject, "Subject", 200, &[])?,
             message: required(&data.message, "Message", 5000, &['\n', '\t'])?,
         })
@@ -253,14 +260,13 @@ async fn send(letter: &Letter) -> Result<(), String> {
     let own: Mailbox = user
         .parse()
         .map_err(|error| format!("SMTP_USER is not an email address: {error}"))?;
-    let sender = letter
-        .email
-        .parse()
-        .map_err(|error| format!("Address of the sender: {error}"))?;
     let mail = Message::builder()
         .from(own.clone())
         .to(own)
-        .reply_to(Mailbox::new(Some(letter.name.clone()), sender))
+        .reply_to(Mailbox::new(
+            Some(letter.name.clone()),
+            letter.email.clone(),
+        ))
         .subject(format!("{} - {}", letter.email, letter.subject))
         .header(ContentType::TEXT_PLAIN)
         .body(letter.text())
@@ -404,12 +410,12 @@ fn key_accepted(expected: &str, supplied: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Answers 403 unless `api_key` is the server's `ACTIVITY_API_KEY`. After a
-/// database error the note may still be saved once the connection returns, so
-/// the error names its record.
+/// Answers 403 unless `api_key` is the server's `ACTIVITY_API_KEY`, and 400 if
+/// `created_at` is not a time. After a database error the note may still be saved
+/// once the connection returns, so the error names its record.
 #[server(prefix = "/api/activities", endpoint = "create")]
 pub async fn create_activity(api_key: String, activity: NewActivity) -> Result<(), ServerFnError> {
-    use surrealdb::types::{RecordId, RecordIdKey, ToSql as _};
+    use surrealdb::types::{Datetime, RecordId, RecordIdKey, ToSql as _};
 
     let expected = std::env::var("ACTIVITY_API_KEY").unwrap_or_default();
     if expected.is_empty() {
@@ -418,6 +424,14 @@ pub async fn create_activity(api_key: String, activity: NewActivity) -> Result<(
     if !key_accepted(&expected, &api_key) {
         set_status(StatusCode::FORBIDDEN);
         return Err(ServerFnError::new("The API key is missing or wrong"));
+    }
+
+    let time = &activity.created_at;
+    if !time.is_empty() && time.parse::<Datetime>().is_err() {
+        set_status(StatusCode::BAD_REQUEST);
+        return Err(ServerFnError::Args(
+            "created_at needs the form 2026-12-30T12:00:00Z".to_string(),
+        ));
     }
 
     // Chosen here, so that a retry can't save the note twice.
@@ -473,13 +487,40 @@ mod tests {
             change(&mut data);
             Letter::new(&data).unwrap_err()
         };
-        assert!(problem(|data| data.email = "no".into()).contains("email"));
         assert!(problem(|data| data.name = " \r\n ".into()).starts_with("Name is empty"));
         assert!(problem(|data| data.subject = "a\nb".into()).starts_with("Subject contains"));
         assert!(problem(|data| data.message = "\u{1b}[31m".into()).starts_with("Message contains"));
         assert!(problem(|data| data.message = "x".repeat(5001)).contains("5000"));
         // Characters, not bytes, and a line break is one of them.
         assert!(Letter::new(&message(&"é\r\n".repeat(2500))).is_ok());
+    }
+
+    #[test]
+    fn only_addresses_that_mail_can_reach_are_accepted() {
+        let accepted = |address: &str| {
+            let mut data = message("Hi");
+            data.email = address.to_string();
+            Letter::new(&data).is_ok()
+        };
+        for address in ["user+tag@sub.example.com", "  User@Example.COM  "] {
+            assert!(accepted(address), "{address}");
+        }
+        for address in [
+            "",
+            "no",
+            "user@",
+            "@example.com",
+            "user@@example.com",
+            "user@domain",
+            "user@.com",
+            "user.@example.com",
+            "a..b@example.com",
+            "user<script>@example.com",
+            "a@example.com\nBcc: b@example.com",
+            "jos\u{e9}@example.com",
+        ] {
+            assert!(!accepted(address), "{address:?}");
+        }
     }
 
     #[test]
@@ -550,6 +591,25 @@ mod tests {
         assert!(page[0].created_at.starts_with("20"), "{page:?}");
     }
 
+    #[tokio::test]
+    async fn activities_the_database_refuses_are_an_error() {
+        let db = database().await;
+        let refused = db::save_activities(&db, vec![activity("a", "Hi", "2026-12-30")]).await;
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    async fn saving_again_changes_nothing() {
+        let db = database().await;
+        for content in ["first", "second"] {
+            let row = activity("a", content, "2023-01-01T12:00:00Z");
+            db::save_activities(&db, vec![row]).await.unwrap();
+        }
+        let page = query_activities_page(&db, 0).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].content, "first");
+    }
+
     #[test]
     fn github_repo_ignores_case_and_everything_after_the_name() {
         for url in [
@@ -593,7 +653,7 @@ mod tests {
         let rows = [
             Some("https://github.com/ada/engine"),
             Some("https://github.com/ada/engine/pull/1"),
-            Some("https://github.com/Ada/engine/pull/2"),
+            Some("https://github.com/Ada/engine?tab=readme"),
             Some("https://github.com/ada/engine/pull/3"),
             Some("https://github.com/ada/engine-two/pull/4"),
             Some("https://github.com/ada/hidden/pull/5"),

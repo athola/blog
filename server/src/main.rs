@@ -27,8 +27,18 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() -> ExitCode {
     // For developers. A hosting platform sets the variables itself.
-    let _ = dotenvy::dotenv();
+    let file = dotenvy::dotenv();
     start_logging();
+    if let Err(error) = file
+        && !error.not_found()
+    {
+        // The error for a bad line quotes it, and it may hold a password.
+        if let dotenvy::Error::LineParse(..) = error {
+            tracing::error!("A line of .env can't be read, so the rest is ignored");
+        } else {
+            tracing::error!("The rest of .env is ignored: {error}");
+        }
+    }
     match run().await {
         Ok(()) => {
             tracing::info!("Stopped");
@@ -85,8 +95,7 @@ async fn run() -> Result<(), String> {
     let mut options = get_configuration(Some(&manifest()))
         .map_err(|error| format!("Leptos can't be configured: {error}"))?
         .leptos_options;
-    let is_release = !cfg!(debug_assertions);
-    options.site_addr = config::site_address(&environment, options.site_addr, is_release);
+    options.site_addr = config::site_address(&environment, options.site_addr);
     let address = options.site_addr;
 
     // Listens before the database answers, so that the platform sees a live

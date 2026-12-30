@@ -127,7 +127,10 @@ pub fn tile(figure: Figure) -> impl IntoView {
     button()
         .class("tile")
         .attr("type", "button")
-        .attr("aria-label", format!("Turn {} one step", figure.name))
+        .attr(
+            "aria-label",
+            format!("{} {} points, turn one step", figure.name, figure.points),
+        )
         .on(ev::click, move |_| step.update(|step| *step += 1))
         .child((
             span()

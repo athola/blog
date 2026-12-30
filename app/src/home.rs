@@ -27,6 +27,8 @@ pub fn component() -> impl IntoView {
 
     let page = move || {
         let (posts, projects, notes) = (posts.get()?, projects.get()?, notes.get()?);
+        let projects_failed = projects.is_err();
+        let notes_failed = notes.is_err();
         let (projects, mut notes) = (projects.unwrap_or_default(), notes.unwrap_or_default());
         // The posts themselves are already on this page.
         notes.retain(|note| !note.announces_post());
@@ -72,6 +74,10 @@ pub fn component() -> impl IntoView {
                     })
                     .collect::<Vec<_>>()
             }),
+            projects_failed.then(|| {
+                let notice = load_failed("The projects");
+                department("Projects", Some("/references"), notice)
+            }),
             (!projects.is_empty()).then(|| {
                 let tiles = projects.iter().map(project_tile).collect::<Vec<_>>();
                 department(
@@ -80,6 +86,7 @@ pub fn component() -> impl IntoView {
                     div().class("tiles").child(tiles),
                 )
             }),
+            notes_failed.then(|| department("Notes", Some("/notes"), load_failed("The notes"))),
             (!notes.is_empty()).then(|| {
                 let rows = notes.into_iter().map(notes::row).collect::<Vec<_>>();
                 department("Notes", Some("/notes"), div().class("stack").child(rows))
@@ -102,7 +109,7 @@ pub fn component() -> impl IntoView {
         Some(if has_index {
             div()
                 .class("columns home")
-                .child((index(topics, projects), sections))
+                .child((sections, index(topics, projects)))
                 .into_any()
         } else {
             sections.into_any()

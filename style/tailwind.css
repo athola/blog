@@ -1,4 +1,5 @@
-@import "tailwindcss";
+/* No utility classes are used, so nothing needs to be scanned for them. */
+@import "tailwindcss" source(none);
 
 /*
  * A parts catalog: a colored cover around a plain page. Colors come from the
@@ -83,6 +84,7 @@
         font-family: var(--font-sans);
         font-size: 1.0625rem;
         line-height: 1.5;
+        overflow-wrap: break-word;
     }
 
     h1, h2 {
@@ -357,6 +359,17 @@
         gap: clamp(1.5rem, 3vw, 3rem);
     }
 
+    /* The index of the home page comes last, and on wide screens at the side. */
+    @media (width >= 64rem) {
+        .home > * {
+            grid-area: 1 / 2;
+        }
+
+        .home > .rail {
+            grid-area: 1 / 1;
+        }
+    }
+
     .rail {
         font-size: 1rem;
     }
@@ -619,6 +632,7 @@
     }
 
     .stack ~ .key,
+    .stack ~ .soft:not(:empty),
     .stack ~ .notice,
     .stack + .stack {
         margin-top: 1.75rem;
@@ -653,7 +667,8 @@
         align-self: start;
         max-height: calc(100vh - 3rem);
         overflow-y: auto;
-        padding: 3px;
+        /* Room for the focus ring. */
+        padding: 5px;
     }
 
     .header-image {
@@ -884,7 +899,7 @@
     }
 
     /* Diagrams are drawn in dark lines on nothing. */
-    .prose .diagram {
+    .prose img[src*=".svg" i] {
         padding: 0.75rem;
         background: #ffffff;
         border-radius: 5px;
@@ -931,13 +946,6 @@
         .opening,
         .not-found {
             grid-template-columns: minmax(0, 1fr);
-        }
-
-        /* On the home page the index comes after what is new. */
-        .home {
-            display: flex;
-            flex-direction: column-reverse;
-            reading-flow: flex-visual;
         }
 
         .toc {

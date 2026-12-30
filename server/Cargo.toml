@@ -34,7 +34,6 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 # Not used directly: gives SurrealDB's WebSocket client TLS. Its own `rustls`
 # feature adds a second crypto provider, and rustls panics when it finds two.
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
-tower = "0.5.3"
 tower-http = { version = "0.6.8", features = [
     "compression-br",
     "compression-deflate",
@@ -48,3 +47,5 @@ tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 
 [dev-dependencies]
 surrealdb = { workspace = true, features = ["kv-mem"] }
+tokio = { version = "1", features = ["test-util"] }
+tower = "0.5.3"

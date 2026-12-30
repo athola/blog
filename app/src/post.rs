@@ -88,7 +88,8 @@ fn page(post: Post, others: Vec<PostCard>) -> impl IntoView {
             div().child((
                 h1().child(post.title.clone()),
                 p().class("soft").child((
-                    format!("{}, ", post.author.name),
+                    // Nobody, if the author has been deleted.
+                    (!post.author.name.is_empty()).then(|| format!("{}, ", post.author.name)),
                     date::component(&post.created_at, true),
                     read_time,
                     ". ",
@@ -152,34 +153,26 @@ fn related(tags: &[String], slug: &str, others: Vec<PostCard>) -> Option<impl In
     )
 }
 
-/// Finds the `<h2 id="anchor">Text</h2>` elements that the `markdown` crate writes.
+/// Finds the `<h2 id="anchor" data-title="Text">` tags that the `markdown` crate
+/// writes.
 fn extract_h2_headings(html: &str) -> Vec<TocHeading> {
-    html.split("<h2")
+    html.split("<h2 ")
         .skip(1)
         .filter_map(|rest| {
-            let (attributes, rest) = rest.split_once('>')?;
-            let (_, anchor) = attributes.split_once("id=\"")?;
+            let attribute = |name: &str| {
+                let (_, value) = rest.split_once(&format!("{name}=\""))?;
+                Some(value.split_once('"')?.0)
+            };
             Some(TocHeading {
-                anchor: anchor.split_once('"')?.0.to_string(),
-                text: strip_html_tags(rest.split_once("</h2>")?.0),
+                anchor: attribute("id")?.to_string(),
+                text: unescape(attribute("data-title")?),
             })
         })
         .collect()
 }
 
-/// The text of a heading: without tags, and with the characters that the
-/// `markdown` crate escapes put back.
-fn strip_html_tags(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for c in s.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
+/// Puts back the characters that the `markdown` crate escapes.
+fn unescape(text: &str) -> String {
     // The ampersand comes last, or "&amp;lt;" would turn into "<".
     [
         ("&lt;", "<"),
@@ -188,7 +181,7 @@ fn strip_html_tags(s: &str) -> String {
         ("&amp;", "&"),
     ]
     .into_iter()
-    .fold(out.trim().to_string(), |text, (entity, character)| {
+    .fold(text.trim().to_string(), |text, (entity, character)| {
         text.replace(entity, character)
     })
 }
@@ -202,17 +195,19 @@ fn build_article_jsonld(post: &Post) -> String {
         "description": post.summary,
         "datePublished": post.created_at,
         "dateModified": post.updated_at,
-        "author": {
-            "@type": "Person",
-            "name": post.author.name,
-            "url": format!("{SITE_URL}/about"),
-        },
         "publisher": { "@type": "Person", "name": "Alex Thola" },
         "mainEntityOfPage": {
             "@type": "WebPage",
             "@id": format!("{SITE_URL}/post/{}", post.slug),
         },
     });
+    if !post.author.name.is_empty() {
+        article["author"] = json!({
+            "@type": "Person",
+            "name": post.author.name,
+            "url": format!("{SITE_URL}/about"),
+        });
+    }
     if let Some(image) = &post.header_image {
         let image = if image.starts_with('/') {
             format!("{SITE_URL}{image}")
@@ -229,48 +224,27 @@ fn build_article_jsonld(post: &Post) -> String {
 mod tests {
     use super::*;
 
+    /// The pattern depends on how the `markdown` crate writes headings.
+    #[cfg(feature = "ssr")]
     #[test]
-    fn test_extract_h2_with_id() {
-        let html = r#"<h2 id="intro">Introduction</h2>
-        <p>blah</p>
-        <h2 id="next-steps">Next steps</h2>"#;
-        let h = extract_h2_headings(html);
-        assert_eq!(h.len(), 2);
-        assert_eq!(h[0].anchor, "intro");
-        assert_eq!(h[0].text, "Introduction");
-        assert_eq!(h[1].anchor, "next-steps");
-    }
-
-    #[test]
-    fn test_extract_h2_with_inline_em() {
-        let html = r#"<h2 id="why">Why <em>this</em> matters</h2>"#;
-        let h = extract_h2_headings(html);
-        assert_eq!(h.len(), 1);
-        assert_eq!(h[0].text, "Why this matters");
-    }
-
-    #[test]
-    fn test_extract_h2_without_id_skipped() {
-        let html = r#"<h2>No anchor</h2><h2 id="ok">Yes anchor</h2>"#;
-        let h = extract_h2_headings(html);
-        assert_eq!(h.len(), 1);
-        assert_eq!(h[0].anchor, "ok");
-    }
-
-    #[test]
-    fn test_strip_html_tags() {
-        assert_eq!(strip_html_tags("plain"), "plain");
-        assert_eq!(strip_html_tags("<em>foo</em>"), "foo");
-        assert_eq!(strip_html_tags("<a href=\"x\">link</a> text"), "link text");
-    }
-
-    #[test]
-    fn headings_show_characters_not_entities() {
-        let html =
-            r#"<h2 id="a">Q&amp;A for <code>Vec&lt;T&gt;</code></h2><h2 id="b">&amp;lt;</h2>"#;
-        let headings = extract_h2_headings(html);
-        assert_eq!(headings[0].text, "Q&A for Vec<T>");
-        assert_eq!(headings[1].text, "&lt;");
+    fn rendered_headings_make_a_table_of_contents() {
+        let html = markdown::process_markdown(
+            "## Q&A for *all* `Vec<T>`\n\n### Not this\n\n## \"&lt;\"\n\n## $O(n^2)$ time",
+        )
+        .unwrap();
+        let headings = extract_h2_headings(&html);
+        let found: Vec<_> = headings
+            .iter()
+            .map(|heading| (heading.anchor.as_str(), heading.text.as_str()))
+            .collect();
+        let expected = [
+            ("q-a-for-all-vec-t", "Q&A for all Vec<T>"),
+            ("section", "\"<\""),
+            ("o-n-2-time", "O(n^2) time"),
+        ];
+        assert_eq!(found, expected, "{html}");
+        assert!(toc::is_needed(&headings));
+        assert!(!toc::is_needed(&headings[..2]));
     }
 
     #[test]
@@ -284,6 +258,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["headline"], *post.title);
         assert!(parsed.get("image").is_none());
+        assert!(parsed.get("author").is_none());
 
         post.header_image = Some("/public/a.png".to_string());
         assert!(build_article_jsonld(&post).contains("https://alexthola.com/public/a.png"));

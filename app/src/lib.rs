@@ -14,21 +14,21 @@ use leptos_router::{
     hooks::use_location,
 };
 
-mod about; // About / bio / colophon link
-pub mod api; // API endpoints and types
-mod archive; // Year-grouped chronological archive of posts
-mod catalog; // Looking up posts by topic and by words
-mod colophon; // Colophon: site tech stack, fonts, license
-mod components; // Reusable UI components
-mod contact; // Contact page logic and components
+mod about;
+pub mod api;
+mod archive;
+mod catalog;
+mod colophon;
+mod components;
+mod contact;
 #[cfg(feature = "ssr")]
-pub mod db; // Database connection type and query helper
-mod home; // Homepage logic and components
-mod lists; // Lists that several pages show, kept for one visit
-mod notes; // Notes (microblog) page that replaces /activity
-mod post; // Post display logic and components
-mod references; // References page logic and components
-pub mod types; // Shared type definitions
+pub mod db;
+mod home;
+mod lists;
+mod notes;
+mod post;
+mod references;
+pub mod types;
 
 /// Sets the status of the response, if one is being written.
 #[cfg(feature = "ssr")]
@@ -135,10 +135,7 @@ fn preload_font(name: &str) -> impl IntoView + use<> {
         .attr("crossorigin", "anonymous")
 }
 
-/// The root component of the application, responsible for defining the main layout and routing.
-///
-/// This component sets up the router, global layout (header, main content area, footer),
-/// and defines the application's routes. It also includes a fallback for 404 (Not Found) errors.
+/// What is in the body of every page: the header, the page itself and the footer.
 #[must_use]
 pub fn component() -> impl IntoView {
     provide_meta_context();

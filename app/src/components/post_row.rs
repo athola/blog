@@ -13,8 +13,8 @@ fn address(post: &PostCard) -> String {
     format!("/post/{}", post.slug)
 }
 
-/// A full-width row. Lists already grouped by year leave the year out.
-pub fn component(post: PostCard, with_year: bool) -> impl IntoView {
+/// A full-width row, for a list that is grouped by year.
+pub fn component(post: PostCard) -> impl IntoView {
     let href = address(&post);
     article().class("row").child((
         figure::plate(&post.slug),
@@ -24,7 +24,7 @@ pub fn component(post: PostCard, with_year: bool) -> impl IntoView {
         )),
         p().class("row-topics").child(topic_links(&post.tags)),
         div().class("row-date").child((
-            date::component(&post.created_at, with_year),
+            date::component(&post.created_at, false),
             (post.read_time > 0).then(|| p().child(format!("{} min read", post.read_time))),
         )),
     ))

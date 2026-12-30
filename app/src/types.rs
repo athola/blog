@@ -198,7 +198,7 @@ impl From<ActivityRow> for Activity {
 }
 
 impl Activity {
-    /// Whether the database wrote this note because a post was published.
+    /// Whether this note links to a post on this site, as announcements do.
     #[must_use]
     pub fn announces_post(&self) -> bool {
         self.source

@@ -674,6 +674,12 @@ mod tests {
             assert_eq!((authorization.as_str(), etag.as_str()), ("", "\"v1\""));
         }
 
+        // Nor are there any for skipped events when the feed has changed.
+        requests.lock().unwrap().clear();
+        github.etag = None;
+        assert_eq!(github.sync(&db).await.unwrap(), 0);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
         // After a restart, stored events are not looked up or stored again.
         requests.lock().unwrap().clear();
         let mut restarted = GitHub::new(Client::new(), &url, "ada");

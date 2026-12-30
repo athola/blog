@@ -11,6 +11,7 @@ use markdown::process_markdown;
 use rss::extension::dublincore::DublinCoreExtensionBuilder;
 use rss::{ChannelBuilder, GuidBuilder, Item, ItemBuilder};
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 use surrealdb::types::SurrealValue;
 
 /// Posts in a feed. Readers have the older ones already.
@@ -76,10 +77,28 @@ fn html(post: &Post) -> Option<String> {
         .ok()
 }
 
-/// GET /rss.xml
+/// A feed and the posts it was made from.
+type Rendered = Mutex<Option<(Vec<Post>, String)>>;
+
+/// Renders a feed, unless the last one was made from the same posts. Formulas
+/// and code take long, and readers ask all day.
+fn rendered(last: &Rendered, posts: Vec<Post>, render: fn(&[Post]) -> String) -> String {
+    let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+    match &*last {
+        Some((same, text)) if *same == posts => text.clone(),
+        _ => {
+            let text = render(&posts);
+            *last = Some((posts, text.clone()));
+            text
+        }
+    }
+}
+
+/// GET /rss.xml, /feed/rss.xml and /rss
 pub async fn rss_handler(State(db): State<Database>) -> Response {
     let posts = published_posts(&db.current(), &[], Some(FEED_POSTS)).await;
-    let body = posts.map(|posts| rss(&posts));
+    static LAST: Rendered = Mutex::new(None);
+    let body = posts.map(|posts| rendered(&LAST, posts, rss));
     document("The feed", "application/rss+xml", body)
 }
 
@@ -123,7 +142,12 @@ fn rss_item(post: &Post) -> Option<Item> {
 /// GET /feed/feed.xml
 pub async fn atom_handler(State(db): State<Database>) -> Response {
     let posts = published_posts(&db.current(), &[], Some(FEED_POSTS)).await;
-    let body = posts.map(|posts| atom(&posts).expect("a String can be written to"));
+    static LAST: Rendered = Mutex::new(None);
+    let body = posts.map(|posts| {
+        rendered(&LAST, posts, |posts| {
+            atom(posts).expect("a String can be written to")
+        })
+    });
     document("The feed", "application/atom+xml; charset=utf-8", body)
 }
 
@@ -133,12 +157,12 @@ fn atom(posts: &[Post]) -> Result<String, fmt::Error> {
         .iter()
         .map(|post| post.updated_at.to_string())
         .max()
-        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string());
     let mut feed = String::new();
     write!(
         feed,
         r#"<?xml version="1.0" encoding="utf-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
+<feed xmlns="http://www.w3.org/2005/Atom" xml:base="{SITE_URL}/">
   <title>alexthola</title>
   <subtitle>Tech Insights &amp; Consulting from Alex Thola</subtitle>
   <id>{SITE_URL}/</id>
@@ -303,6 +327,15 @@ mod tests {
     }
 
     #[test]
+    fn a_feed_is_rendered_again_only_for_other_posts() {
+        let last = Mutex::new(Some((vec![post("a")], "kept".to_string())));
+        assert_eq!(rendered(&last, vec![post("a")], rss), "kept");
+        let edited = rendered(&last, vec![post("b")], rss);
+        assert_eq!(edited, rss(&[post("b")]));
+        assert_eq!(rendered(&last, vec![post("b")], |_| String::new()), edited);
+    }
+
+    #[test]
     fn rss_has_what_readers_need() {
         let mut undated = post("undated");
         undated.created_at = String::new().into();
@@ -333,6 +366,7 @@ mod tests {
         assert!(entries.contains("<summary>A &lt;summary&gt;</summary>"));
         assert!(entries.contains("&lt;strong&gt;bold&lt;/strong&gt;"));
         assert_eq!(feed.matches("</entry>").count(), 2);
+        assert_eq!(atom(&[]), atom(&[]), "an empty feed doesn't change");
     }
 
     #[test]

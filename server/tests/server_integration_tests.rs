@@ -1,8 +1,8 @@
 //! Boots the real `server` binary against a real SurrealDB with every file in
 //! `migrations/` applied, then exercises it over HTTP.
 //!
-//! Needs the `surreal` CLI on PATH. Without it the tests are skipped locally,
-//! and fail when `CI` is set so a missing install cannot pass unnoticed.
+//! Needs the `surreal` CLI, version 3, on PATH. Set `SKIP_SERVER_TESTS` to do
+//! without these tests. CI ignores that.
 
 use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use serde_json::Value;
@@ -47,22 +47,20 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// Whether `surreal` can be run. Panics on CI if it cannot.
+/// Whether to run tests that need `surreal`. Panics if it is missing or too old,
+/// because skipped tests look like passed ones. `SKIP_SERVER_TESTS` allows that.
 fn surreal_available() -> bool {
-    let available = Command::new("surreal")
-        .arg("version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !available {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the surreal CLI must be installed on CI"
-        );
-        eprintln!("skipping: the surreal CLI is not on PATH");
+    if std::env::var_os("SKIP_SERVER_TESTS").is_some() && std::env::var_os("CI").is_none() {
+        eprintln!("skipping: SKIP_SERVER_TESTS is set");
+        return false;
     }
-    available
+    let output = Command::new("surreal").arg("version").output();
+    let version = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+    assert!(
+        matches!(&version, Ok(version) if version.starts_with("3.")),
+        "SurrealDB 3 must be on PATH (make install-surrealdb), or SKIP_SERVER_TESTS set: {version:?}"
+    );
+    true
 }
 
 impl TestServer {
@@ -97,7 +95,7 @@ impl TestServer {
             sql(&client, &database_url, migration).await;
         }
 
-        let (mut server, url) = start_server(&database_url);
+        let (mut server, url) = start_server(&database_url, &[]);
         // `/health` answers before the database is connected.
         wait_until_ok(&client, &format!("{url}/ready"), &mut server).await;
         Some(Self {
@@ -174,7 +172,8 @@ impl TestServer {
 }
 
 /// Starts the site with a database at `database_url`, whether or not there is one.
-fn start_server(database_url: &str) -> (Process, String) {
+/// `settings` replace the usual ones.
+fn start_server(database_url: &str, settings: &[(&str, &str)]) -> (Process, String) {
     // Leptos panics on the first page if hashing is on and this file is missing.
     let has_hash_file = Path::new(env!("CARGO_BIN_EXE_server"))
         .with_file_name("hash.txt")
@@ -206,6 +205,7 @@ fn start_server(database_url: &str) -> (Process, String) {
         .env("SURREAL_NS", "test")
         .env("SURREAL_DB", "test")
         .env("ACTIVITY_API_KEY", API_KEY)
+        .envs(settings.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
@@ -367,8 +367,9 @@ async fn serves_published_posts_in_pages_and_feeds() {
         .await;
 
     for path in ["/", "/archive"] {
+        let content = server.content(path).await;
+        assert!(content.contains(r#"href="/post/tom-jerry""#), "{path}");
         let page = server.page(path).await;
-        assert!(page.contains("/post/tom-jerry"), "{path} lists the post");
         assert!(
             !page.contains("Secret Draft"),
             "{path} must not list drafts"
@@ -414,6 +415,13 @@ async fn serves_published_posts_in_pages_and_feeds() {
         assert!(!body.contains("ada@"), "{path} must not carry addresses");
         assert!(!body.contains("secret"), "{path} must not leak drafts");
         assert!(!body.contains("/draft-"), "{path} must not leak drafts");
+    }
+
+    // Some readers don't understand compressed RSS.
+    for (path, encoding) in [("/rss.xml", ""), ("/feed/feed.xml", "gzip")] {
+        let request = server.client.get(format!("{}{path}", server.url));
+        let feed = request.header("Accept-Encoding", "gzip").send().await;
+        assert_eq!(header(&feed.unwrap(), "content-encoding"), encoding);
     }
 
     // One post in 22 is published, so a draft would turn up here.
@@ -466,6 +474,98 @@ async fn drafts_are_not_public() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
         assert!(!response.text().await.unwrap().contains("Hidden"), "{path}");
     }
+
+    let api = async |path, form: &[(&str, &str)]| {
+        let response = server.post_form(path, "application/json", form).await;
+        (response.status(), response.text().await.unwrap())
+    };
+    let (_, tags) = api("/api/tags", &[]).await;
+    assert_eq!(tags, r#"{"rust":1,"web":1}"#);
+    let (_, posts) = api("/api/posts", &[("tags[0]", "rust")]).await;
+    assert!(posts.contains("Live Post"), "{posts}");
+    assert!(!posts.contains("Secret Draft"), "{posts}");
+    assert!(!posts.contains("Other Topic"), "{posts}");
+    let names: Vec<_> = (0..21).map(|i| format!("tags[{i}]")).collect();
+    let many: Vec<_> = names.iter().map(|name| (name.as_str(), "a")).collect();
+    let (status, _) = api("/api/posts", &many).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// The limit needs the visitor's address, which only a real connection has.
+#[tokio::test]
+async fn one_visitors_limit_is_not_anothers() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    for _ in 0..101 {
+        server.get("/no-such-page").await;
+    }
+    let same = server.get("/colophon").await;
+    assert_eq!(same.status(), StatusCode::TOO_MANY_REQUESTS);
+    let request = server.client.get(format!("{}/colophon", server.url));
+    let other = request
+        .header("x-forwarded-for", "203.0.113.7")
+        .send()
+        .await;
+    assert_eq!(other.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn every_kind_of_database_login_works() {
+    let Some(server) = TestServer::start().await else {
+        return;
+    };
+    server
+        .sql(
+            "DEFINE USER ns ON NAMESPACE PASSWORD 'ns-password' ROLES EDITOR;
+             DEFINE USER db ON DATABASE PASSWORD 'db-password' ROLES EDITOR;"
+                .to_string(),
+        )
+        .await;
+    for login in [
+        [
+            ("SURREAL_NAMESPACE_USER", "ns"),
+            ("SURREAL_NAMESPACE_PASS", "ns-password"),
+        ],
+        [
+            ("SURREAL_USERNAME", "db"),
+            ("SURREAL_PASSWORD", "db-password"),
+        ],
+        [("SURREAL_USER", "db"), ("SURREAL_PASS", "db-password")],
+    ] {
+        let mut settings = vec![("SURREAL_ROOT_USER", ""), ("SURREAL_ROOT_PASS", "")];
+        settings.extend(login);
+        let (mut site, url) = start_server(&server.database_url, &settings);
+        wait_until_ok(&server.client, &format!("{url}/ready"), &mut site).await;
+        let feed = server.client.get(format!("{url}/rss.xml")).send().await;
+        assert_eq!(feed.unwrap().status(), StatusCode::OK, "{login:?}");
+    }
+}
+
+#[tokio::test]
+async fn production_does_not_start_without_a_login() {
+    let settings = [
+        ("RUST_ENV", "production"),
+        ("SURREAL_ROOT_USER", ""),
+        ("SURREAL_ROOT_PASS", ""),
+        ("SURREAL_NAMESPACE_USER", ""),
+        ("SURREAL_NAMESPACE_PASS", ""),
+        ("SURREAL_USERNAME", ""),
+        ("SURREAL_PASSWORD", ""),
+        ("SURREAL_USER", ""),
+        ("SURREAL_PASS", ""),
+        ("SURREAL_ALLOW_ANONYMOUS", ""),
+    ];
+    let (mut server, _) = start_server("http://127.0.0.1:9", &settings);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = server.0.try_wait().expect("process status") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the server keeps running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(!status.success());
 }
 
 #[tokio::test]
@@ -596,6 +696,18 @@ async fn forms_work_without_javascript() {
     assert!(found.contains(r#"href="/post/tracing-a-request""#));
     assert!(!found.contains(r#"href="/post/quorum-reads""#));
 
+    let post = server.content("/post/tracing-a-request").await;
+    let more = post.split("More about").nth(1).expect("a list of others");
+    assert!(more.contains(r#"href="/post/quorum-reads""#), "{more}");
+    assert!(
+        !more.contains(r#"href="/post/tracing-a-request""#),
+        "{more}"
+    );
+
+    // Without the hidden field, programs would not give themselves away.
+    let form = server.content("/contact").await;
+    assert!(form.contains(r#"name="data[website]""#), "{form}");
+
     // A filled honeypot is answered like a sent message, and nothing is sent.
     let message = [
         ("data[name]", "Bot"),
@@ -644,25 +756,6 @@ async fn forms_work_without_javascript() {
         .await;
     assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!failed.text().await.unwrap().contains("SMTP"));
-}
-
-/// One page loads dozens of files, and a few pages must not lock a reader out.
-#[tokio::test]
-async fn files_do_not_count_against_the_rate_limit() {
-    let Some(server) = TestServer::start().await else {
-        return;
-    };
-    for _ in 0..101 {
-        let figure = server.get("/public/figures/a3.svg").await;
-        assert_ne!(figure.status(), StatusCode::TOO_MANY_REQUESTS);
-    }
-    assert_eq!(server.get("/colophon").await.status(), StatusCode::OK);
-
-    for _ in 0..101 {
-        server.get("/random").await;
-    }
-    let page = server.get("/colophon").await;
-    assert_eq!(page.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 /// `leptos_meta` removes a stylesheet it manages when a page that opened with
@@ -723,7 +816,7 @@ async fn recovers_from_an_expired_login_and_a_database_restart() {
 #[tokio::test]
 async fn is_alive_but_not_ready_without_a_database() {
     // Nothing listens on this port.
-    let (mut server, url) = start_server(&format!("http://127.0.0.1:{}", free_port()));
+    let (mut server, url) = start_server(&format!("http://127.0.0.1:{}", free_port()), &[]);
     let client = Client::new();
     wait_until_ok(&client, &format!("{url}/health"), &mut server).await;
     for path in ["/ready", "/", "/sitemap.xml"] {

@@ -26,10 +26,11 @@ pub fn login(env: &Env, [user, password]: [&str; 2]) -> Option<(String, String)>
     Some((env(user)?, env(password)?))
 }
 
-/// Whether visitors use this server. `RUST_ENV` says so. Without it, a release
-/// build is taken to be in production, so that forgetting it is safe.
+/// Whether visitors use this server. They do unless `RUST_ENV` is "development",
+/// so that a typing error is safe. Without it, a release build is taken to be in
+/// production.
 pub fn is_production(env: &Env) -> bool {
-    env("RUST_ENV").map_or(!cfg!(debug_assertions), |mode| mode.trim() == "production")
+    env("RUST_ENV").map_or(!cfg!(debug_assertions), |mode| mode.trim() != "development")
 }
 
 /// What is wrong with the settings.
@@ -100,9 +101,8 @@ pub fn check(env: &Env, is_production: bool) -> Problems {
 }
 
 /// Where to listen. `configured` has `LEPTOS_SITE_ADDR` in it, if that is set.
-/// Otherwise a hosting platform may choose the `PORT`, and a release build
-/// listens where such a platform looks for it.
-pub fn site_address(env: &Env, configured: SocketAddr, is_release: bool) -> SocketAddr {
+/// Otherwise a hosting platform may choose the `PORT`.
+pub fn site_address(env: &Env, configured: SocketAddr) -> SocketAddr {
     let everywhere = |port| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
     if env("LEPTOS_SITE_ADDR").is_some() {
         return configured;
@@ -113,7 +113,6 @@ pub fn site_address(env: &Env, configured: SocketAddr, is_release: bool) -> Sock
             tracing::error!(%error, "PORT is not a port number, so it is ignored");
             configured
         }
-        None if is_release => everywhere(8080),
         None => configured,
     }
 }
@@ -141,6 +140,7 @@ pub mod tests {
     #[test]
     fn only_rust_env_overrides_the_kind_of_build() {
         assert!(is_production(&with(&[("RUST_ENV", "production")])));
+        assert!(is_production(&with(&[("RUST_ENV", "Production")])));
         assert!(!is_production(&with(&[("RUST_ENV", "development")])));
         assert_eq!(is_production(&with(&[])), !cfg!(debug_assertions));
     }
@@ -203,12 +203,11 @@ pub mod tests {
     #[test]
     fn the_address_is_the_configured_one_unless_the_host_chooses() {
         let configured: SocketAddr = "127.0.0.1:3007".parse().unwrap();
-        let address = |env: &Env, release| site_address(env, configured, release).to_string();
+        let address = |env: &Env| site_address(env, configured).to_string();
         let both = with(&[("LEPTOS_SITE_ADDR", "127.0.0.1:3007"), ("PORT", "9")]);
-        assert_eq!(address(&both, true), "127.0.0.1:3007");
-        assert_eq!(address(&with(&[("PORT", "9000")]), false), "0.0.0.0:9000");
-        assert_eq!(address(&with(&[("PORT", "nope")]), false), "127.0.0.1:3007");
-        assert_eq!(address(&with(&[]), false), "127.0.0.1:3007");
-        assert_eq!(address(&with(&[]), true), "0.0.0.0:8080");
+        assert_eq!(address(&both), "127.0.0.1:3007");
+        assert_eq!(address(&with(&[("PORT", "9000")])), "0.0.0.0:9000");
+        assert_eq!(address(&with(&[("PORT", "nope")])), "127.0.0.1:3007");
+        assert_eq!(address(&with(&[])), "127.0.0.1:3007");
     }
 }

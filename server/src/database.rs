@@ -199,6 +199,19 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_dead_connection_is_replaced_after_three_failures() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let env = move |name: &str| (name == "SURREAL_ADDRESS").then(|| host.clone());
+        let start = tokio::time::Instant::now();
+        tokio::select! {
+            () = watch(db::Database::new(Surreal::init()), &env) => unreachable!(),
+            accepted = listener.accept() => drop(accepted.unwrap()),
+        }
+        assert!(start.elapsed() >= CHECK_INTERVAL * CHECK_FAILURES);
+    }
+
     /// Production connects over `wss`. This fails if the client is built without
     /// TLS, and panics if rustls cannot pick a crypto provider.
     #[tokio::test]

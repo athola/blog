@@ -2,7 +2,7 @@
 
 use leptos::{
     ev,
-    html::{a, article, button, div, p},
+    html::{P, a, article, button, div, p},
     prelude::*,
 };
 use leptos_meta::{Title, TitleProps};
@@ -20,13 +20,21 @@ pub fn component() -> impl IntoView {
     let pages_loaded = RwSignal::new(1_usize);
     let last_page_full = RwSignal::new(true);
     let failed = RwSignal::new(false);
+    // Says what the button did, and takes the focus when the button goes.
+    let outcome = RwSignal::new(String::new());
+    let outcome_line = NodeRef::<P>::new();
     let load_older = Action::new(move |page: &usize| {
         let page = *page;
         async move {
             match select_activities(page).await {
                 Ok(notes) => {
                     failed.set(false);
-                    last_page_full.set(notes.len() == ACTIVITIES_PER_PAGE);
+                    let more = notes.len() == ACTIVITIES_PER_PAGE;
+                    outcome.set(describe(notes.len(), more));
+                    last_page_full.set(more);
+                    if !more && let Some(line) = outcome_line.get_untracked() {
+                        let _ = line.focus();
+                    }
                     pages_loaded.set(page + 1);
                     older.update(|list| list.extend(notes));
                 }
@@ -48,8 +56,12 @@ pub fn component() -> impl IntoView {
                         .child(notes.into_iter().map(row).collect::<Vec<_>>()),
                     div()
                         .class("stack")
-                        .attr("aria-live", "polite")
                         .child(move || older.get().into_iter().map(row).collect::<Vec<_>>()),
+                    p().class("soft")
+                        .node_ref(outcome_line)
+                        .attr("role", "status")
+                        .attr("tabindex", "-1")
+                        .child(move || outcome.get()),
                     move || {
                         failed.get().then(|| {
                             p().class("notice")
@@ -94,6 +106,17 @@ pub fn component() -> impl IntoView {
     )
 }
 
+/// What loading older notes brought.
+fn describe(count: usize, more: bool) -> String {
+    let loaded = match count {
+        0 => String::new(),
+        1 => "1 older note loaded. ".to_string(),
+        _ => format!("{count} older notes loaded. "),
+    };
+    let rest = if more { "" } else { "That's every note." };
+    format!("{loaded}{rest}").trim_end().to_string()
+}
+
 /// A note with its date alongside.
 pub fn row(note: Activity) -> impl IntoView {
     let created = date::component(&note.created_at, true);
@@ -133,4 +156,19 @@ pub fn outbound(href: String, label: String) -> impl IntoView {
     a().href(href)
         .attr("rel", "noopener noreferrer")
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_older_notes_is_described() {
+        assert_eq!(describe(10, true), "10 older notes loaded.");
+        assert_eq!(
+            describe(1, false),
+            "1 older note loaded. That's every note."
+        );
+        assert_eq!(describe(0, false), "That's every note.");
+    }
 }

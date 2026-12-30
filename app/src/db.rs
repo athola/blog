@@ -144,7 +144,10 @@ pub async fn save_activities<C: Connection>(
     rows: Vec<ActivityRow>,
 ) -> Result<(), Error> {
     query_with_retry("save_activities", || async {
-        db.query("INSERT IGNORE INTO activity $rows RETURN NONE")
+        // Not INSERT IGNORE, which also hides rows that the table refuses.
+        let query = "INSERT INTO activity $rows
+             ON DUPLICATE KEY UPDATE content = content RETURN NONE";
+        db.query(query)
             .bind(("rows", rows.clone()))
             .await?
             .check()?;

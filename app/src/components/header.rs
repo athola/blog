@@ -82,13 +82,15 @@ fn search() -> impl IntoView {
 
     // The address may change by other means, such as the back button. While the
     // reader is typing it only follows, and must not undo what they typed since.
+    // On other pages there is no search to follow.
     Effect::new(move |_| {
         let query = query.get();
+        let searching = path.get() == "/archive";
         if let Some(field) = field.get() {
             let typing = document()
                 .active_element()
                 .is_some_and(|active| active == **field);
-            if !typing {
+            if !(typing && searching) {
                 field.set_value(&query);
             }
         }
@@ -101,7 +103,7 @@ fn search() -> impl IntoView {
         };
         let options = NavigateOptions {
             // One step back leaves the search, however many letters it had.
-            replace: path.get_untracked() == "/archive",
+            replace: !query.get_untracked().is_empty(),
             scroll: false,
             ..NavigateOptions::default()
         };

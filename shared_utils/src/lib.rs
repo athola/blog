@@ -79,43 +79,6 @@ where
     result
 }
 
-/// Returns `true` if `email` is structurally valid: a single `@`, a 1-64 byte
-/// local part, a dotted domain whose final label (TLD) is at least two
-/// characters, and only standard email characters throughout.
-#[must_use]
-pub fn is_valid_email(email: &str) -> bool {
-    let trimmed = email.trim();
-    if trimmed.is_empty() || trimmed.len() > 254 {
-        return false;
-    }
-    let parts: Vec<&str> = trimmed.split('@').collect();
-    if parts.len() != 2 {
-        return false;
-    }
-    let (local, domain) = (parts[0], parts[1]);
-    if local.is_empty() || local.len() > 64 {
-        return false;
-    }
-    if domain.is_empty() || !domain.contains('.') {
-        return false;
-    }
-    let domain_parts: Vec<&str> = domain.split('.').collect();
-    if domain_parts.iter().any(|p| p.is_empty()) {
-        return false;
-    }
-    match domain_parts.last() {
-        Some(tld) if tld.len() >= 2 => {}
-        _ => return false,
-    }
-    let valid_local = local
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "._%+-".contains(c));
-    let valid_domain = domain
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c));
-    valid_local && valid_domain
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,26 +126,5 @@ mod tests {
         };
         assert_eq!(delays(RetryConfig::default()), [50, 100, 200]);
         assert_eq!(delays(RetryConfig::new(400, 1, 4)), [400, 800, 1000, 1000]);
-    }
-
-    #[test]
-    fn is_valid_email_accepts_valid_addresses() {
-        assert!(is_valid_email("user@example.com"));
-        assert!(is_valid_email("user+tag@sub.example.com"));
-        assert!(is_valid_email("user.name@example.co.uk"));
-        assert!(is_valid_email("  User@Example.COM  ")); // trimmed
-    }
-
-    #[test]
-    fn is_valid_email_rejects_invalid_addresses() {
-        assert!(!is_valid_email(""));
-        assert!(!is_valid_email("invalid")); // no @
-        assert!(!is_valid_email("user@@example.com")); // multiple @
-        assert!(!is_valid_email("user@")); // no domain
-        assert!(!is_valid_email("@example.com")); // no local part
-        assert!(!is_valid_email("user@domain")); // no TLD
-        assert!(!is_valid_email("user@example.c")); // single-char TLD
-        assert!(!is_valid_email("user@.com")); // empty domain part
-        assert!(!is_valid_email("user<script>@example.com")); // bad chars
     }
 }

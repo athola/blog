@@ -127,27 +127,25 @@ fn describe(count: usize, tag: &str, words: &str) -> String {
 }
 
 fn year_group(year: String, posts: Vec<PostCard>) -> impl IntoView {
-    let dated = year != UNDATED;
     section().class("department").child((
         h2().child(year),
         posts
             .into_iter()
-            .map(|post| post_row::component(post, !dated))
+            .map(post_row::component)
             .collect::<Vec<_>>(),
     ))
 }
-
-const UNDATED: &str = "Undated";
 
 /// Groups posts by the year they were created, keeping their order.
 fn group_by_year(posts: Vec<PostCard>) -> Vec<(String, Vec<PostCard>)> {
     let mut groups: Vec<(String, Vec<PostCard>)> = Vec::new();
     for post in posts {
-        let year = match post.created_at.split('-').next() {
-            Some(year) if year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) => year,
-            _ => UNDATED,
-        }
-        .to_string();
+        let year = post
+            .created_at
+            .split('-')
+            .next()
+            .unwrap_or_default()
+            .to_string();
         match groups.iter_mut().find(|(y, _)| y == &year) {
             Some((_, list)) => list.push(post),
             None => groups.push((year, vec![post])),
@@ -161,8 +159,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn group_by_year_keeps_order_and_collects_undated_posts() {
-        let posts = ["2026-04-01", "2026-01-01", "2025-12-31", "garbage"].map(|date| PostCard {
+    fn group_by_year_keeps_order() {
+        let posts = ["2026-04-01", "2026-01-01", "2025-12-31"].map(|date| PostCard {
             created_at: date.to_string().into(),
             ..PostCard::default()
         });
@@ -170,7 +168,7 @@ mod tests {
             .into_iter()
             .map(|(year, posts)| (year, posts.len()))
             .collect();
-        let expected = [("2026", 2), ("2025", 1), (UNDATED, 1)];
+        let expected = [("2026", 2), ("2025", 1)];
         assert_eq!(
             groups,
             expected.map(|(year, count)| (year.to_string(), count))

@@ -125,8 +125,29 @@ async function test() {
   await evaluate("window.samePage = true");
   await until("links change the page without loading it", clicking(
     `a[href="/about"]`,
-    `location.pathname === "/about" && window.samePage && document.title.includes("About")`,
+    `location.pathname === "/about" && window.samePage && document.title.includes("About")
+      && document.activeElement.id === "main-content"`,
   ));
+
+  // Searching narrows the list with every letter and leaves the field alone.
+  const type = (text) => evaluate(`(() => {
+    const field = document.querySelector(".search input");
+    field.focus();
+    field.value = ${JSON.stringify(text)};
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  const count = `document.querySelector("main .count")?.innerText`;
+  await type("zzz");
+  await until("typing searches", `${count} === "No posts with “zzz”"
+    && document.activeElement.matches(".search input")`);
+  await type("");
+  await until("the topics are listed", `document.querySelector('.topics a[href*="tag="]')`);
+  await evaluate(`document.querySelector('.topics a[href*="tag="]').click()`);
+  await until("a topic narrows the list", `${count}?.includes(" about ")`);
+  await type("zzz");
+  await until("a search covers every topic", `${count} === "No posts with “zzz”"`);
+  await evaluate("history.back()");
+  await until("going back leads to the topic", `${count}?.includes(" about ")`);
   if (problems.length) throw new Error("errors in the console");
 
   // The reader comes back to where they were, not to the top.

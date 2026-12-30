@@ -15,23 +15,25 @@ use crate::types::{Activity, Reference};
 /// Renders the /references route.
 pub fn component() -> impl IntoView {
     let projects = lists::projects();
-    let activities = Resource::new_blocking(
-        || (),
-        |()| async { select_project_activities().await.unwrap_or_default() },
-    );
+    let activities = Resource::new_blocking(|| (), |()| select_project_activities());
 
     let list = move || {
-        let mut activities = activities.get()?;
+        let activities = activities.get()?;
+        let failed = activities.is_err();
+        let mut activities = activities.unwrap_or_default();
         Some(match projects.get()? {
             Err(_) => load_failed("The projects"),
             Ok(projects) if projects.is_empty() => p().child("No projects yet.").into_any(),
-            Ok(projects) => projects
-                .into_iter()
-                .map(|project| {
-                    let recent = activities.remove(&project.url).unwrap_or_default();
-                    row(project, recent)
-                })
-                .collect::<Vec<_>>()
+            Ok(projects) => (
+                failed.then(|| load_failed("The latest activity")),
+                projects
+                    .into_iter()
+                    .map(|project| {
+                        let recent = activities.remove(&project.url).unwrap_or_default();
+                        row(project, recent)
+                    })
+                    .collect::<Vec<_>>(),
+            )
                 .into_any(),
         })
     };

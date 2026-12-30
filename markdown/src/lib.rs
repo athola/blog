@@ -25,60 +25,22 @@ static DISPLAY_MATH_OPTS: LazyLock<katex::Opts> = LazyLock::new(|| {
 });
 
 /// Renders math. A formula that KaTeX rejects is shown as it was written.
-fn process_math_event(event: Event<'_>) -> Event<'_> {
-    let rejected = |formula: &str, error: katex::Error| {
-        tracing::warn!(formula, %error, "Formula shown as written");
-    };
-    match event {
-        Event::InlineMath(formula) => match katex::render(&formula) {
-            Ok(html) => Event::InlineHtml(html.into()),
-            Err(error) => {
-                rejected(&formula, error);
-                Event::Code(formula)
-            }
-        },
+fn render_math(event: Event<'_>) -> Event<'_> {
+    let (html, formula) = match event {
+        Event::InlineMath(formula) => (katex::render(&formula), formula),
         Event::DisplayMath(formula) => {
-            match katex::render_with_opts(&formula, &*DISPLAY_MATH_OPTS) {
-                Ok(html) => Event::Html(html.into()),
-                Err(error) => {
-                    rejected(&formula, error);
-                    let formula = escape_html(&formula);
-                    Event::Html(format!("<pre><code>{formula}</code></pre>").into())
-                }
-            }
+            let html = katex::render_with_opts(&formula, &*DISPLAY_MATH_OPTS);
+            (html, formula)
         }
-        _ => event,
-    }
-}
-
-/// Minimal HTML escaping for raw text emitted on a renderer fallback path.
-fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for c in input.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// An `<img>`. The stylesheet puts `diagram` images on white in both themes.
-fn image_html(src: &str, alt: &str) -> String {
-    let path = src.split(['?', '#']).next().unwrap_or_default();
-    let class = if path.to_lowercase().ends_with(".svg") {
-        "diagram"
-    } else {
-        "picture"
+        _ => return event,
     };
-    format!(
-        r#"<img src="{}" class="{class}" alt="{}">"#,
-        escape_html(src),
-        escape_html(alt)
-    )
+    match html {
+        Ok(html) => Event::InlineHtml(html.into()),
+        Err(error) => {
+            tracing::warn!(%formula, %error, "Formula shown as written");
+            Event::Code(formula)
+        }
+    }
 }
 
 /// Turns heading text into an element id that is not in `taken`.
@@ -110,7 +72,6 @@ fn highlight_code_block(content: &str, language: &str) -> Result<String, syntect
         .unwrap_or_else(|| ps.find_syntax_plain_text());
     let mut h = HighlightLines::new(syntax, &THEMES.themes["base16-eighties.dark"]);
 
-    // Pre-allocate capacity to avoid reallocations
     let mut highlighted_html = String::with_capacity(content.len() * 3);
     highlighted_html.push_str("<pre><code>");
 
@@ -132,7 +93,6 @@ fn highlight_code_block(content: &str, language: &str) -> Result<String, syntect
 ///
 /// Fails if a syntax definition used to highlight code is broken.
 pub fn process_markdown(markdown: &str) -> Result<String, syntect::Error> {
-    // Configure pulldown-cmark parser.
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_TASKLISTS);
@@ -142,50 +102,21 @@ pub fn process_markdown(markdown: &str) -> Result<String, syntect::Error> {
     let parser = Parser::new_ext(markdown, options);
 
     let mut events = Vec::new();
-    let mut code_block_language: Option<String> = None;
-    let mut code_block_content = String::new();
-    let mut in_code_block = false;
-    // The address of the open image, and its description so far.
-    let mut image: Option<(String, String)> = None;
-    // Where the open paragraph started in `events`.
-    let mut paragraph = None;
+    // The language of the open code block, and its text so far.
+    let mut code_block: Option<(String, String)> = None;
+    let mut in_image = false;
     // Where the open heading started in `events`, and its text so far.
     let mut heading: Option<(usize, String)> = None;
     let mut anchors = RESERVED_IDS.map(str::to_owned).to_vec();
 
     for event in TextMergeStream::new(parser) {
         match event {
-            Event::End(TagEnd::Image) => {
-                if let Some((src, alt)) = image.take() {
-                    events.push(Event::InlineHtml(image_html(&src, &alt).into()));
-                }
-            }
-            Event::Text(text) | Event::Code(text) if image.is_some() => {
-                if let Some((_, alt)) = &mut image {
-                    alt.push_str(&text);
-                }
-            }
-            _ if image.is_some() => {}
-            Event::Start(Tag::Image { dest_url, .. }) => {
-                image = Some((dest_url.into_string(), String::new()));
-            }
-            Event::Start(Tag::Paragraph) => {
-                paragraph = Some(events.len());
+            // What is in an image becomes its description, which has no markup.
+            Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => {
+                in_image = !in_image;
                 events.push(event);
             }
-            Event::End(TagEnd::Paragraph) => {
-                // An image alone in its paragraph becomes a figure.
-                let alone = paragraph.take().is_some_and(|start| {
-                    events.len() == start + 2
-                        && matches!(&events[start + 1], Event::InlineHtml(html) if html.starts_with("<img "))
-                });
-                if alone && let Some(Event::InlineHtml(img)) = events.pop() {
-                    events.pop();
-                    events.push(Event::Html(format!("<figure>{img}</figure>\n").into()));
-                } else {
-                    events.push(event);
-                }
-            }
+            _ if in_image => events.push(event),
             Event::TaskListMarker(done) => {
                 let (checked, label) = if done {
                     (" checked", "Done")
@@ -198,27 +129,21 @@ pub fn process_markdown(markdown: &str) -> Result<String, syntect::Error> {
                 ));
             }
             Event::Start(Tag::CodeBlock(kind)) => {
-                in_code_block = true;
-                code_block_content.clear();
-                code_block_language = match kind {
-                    CodeBlockKind::Fenced(info) => {
-                        let lang = info.split_whitespace().next().unwrap_or("").to_owned();
-                        Some(lang)
-                    }
+                let language = match &kind {
+                    CodeBlockKind::Fenced(info) => info.split_whitespace().next(),
                     CodeBlockKind::Indented => None,
                 };
+                code_block = Some((language.unwrap_or_default().to_owned(), String::new()));
             }
             Event::End(TagEnd::CodeBlock) => {
-                in_code_block = false;
-                let language = code_block_language.as_deref().unwrap_or("plaintext");
-
-                let highlighted_html = highlight_code_block(&code_block_content, language)?;
-                events.push(Event::Html(CowStr::from(highlighted_html)));
-                code_block_language = None;
+                if let Some((language, code)) = code_block.take() {
+                    let html = highlight_code_block(&code, &language)?;
+                    events.push(Event::Html(html.into()));
+                }
             }
             Event::Text(text) => {
-                if in_code_block {
-                    code_block_content.push_str(&text);
+                if let Some((_, code)) = &mut code_block {
+                    code.push_str(&text);
                 } else {
                     if let Some((_, title)) = &mut heading {
                         title.push_str(&text);
@@ -238,17 +163,22 @@ pub fn process_markdown(markdown: &str) -> Result<String, syntect::Error> {
             }
             Event::End(TagEnd::Heading(level)) => {
                 if let Some((start, title)) = heading.take()
-                    && let Event::Start(Tag::Heading { id, .. }) = &mut events[start]
+                    && let Event::Start(Tag::Heading { id, attrs, .. }) = &mut events[start]
                 {
                     let anchor = unique_anchor(&title, &anchors);
                     *id = Some(CowStr::from(anchor.clone()));
                     anchors.push(anchor);
+                    // For the table of contents. The heading itself may hold a
+                    // formula, whose HTML says everything three times.
+                    attrs.push(("data-title".into(), Some(title.into())));
                 }
                 events.push(Event::End(TagEnd::Heading(level)));
             }
             other => {
-                let processed = process_math_event(other);
-                events.push(processed);
+                if let (Some((_, title)), Event::InlineMath(formula)) = (&mut heading, &other) {
+                    title.push_str(formula);
+                }
+                events.push(render_math(other));
             }
         }
     }
@@ -325,15 +255,15 @@ mod tests {
         for (markdown, expected) in [
             (
                 "![A *red* cat](photo.png)",
-                r#"<figure><img src="photo.png" class="picture" alt="A red cat"></figure>"#,
+                r#"<p><img src="photo.png" alt="A red cat" /></p>"#,
             ),
             (
                 r#"![Say "hi"](plan.SVG?v=2 "Title")"#,
-                r#"<figure><img src="plan.SVG?v=2" class="diagram" alt="Say &quot;hi&quot;"></figure>"#,
+                r#"<p><img src="plan.SVG?v=2" alt="Say &quot;hi&quot;" title="Title" /></p>"#,
             ),
             (
-                "Build: ![passing](badge.png) today",
-                r#"<p>Build: <img src="badge.png" class="picture" alt="passing"> today</p>"#,
+                "![Graph of $x^2$ and `y`](graph.svg)",
+                r#"<p><img src="graph.svg" alt="Graph of $x^2$ and y" /></p>"#,
             ),
         ] {
             assert_eq!(process_markdown(markdown).unwrap().trim(), expected);
