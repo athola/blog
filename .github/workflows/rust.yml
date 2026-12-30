@@ -69,7 +69,8 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The release build of SurrealDB alone takes over 30 minutes without a cache
+    timeout-minutes: 60
     needs: detect-changes
     strategy:
       matrix:
@@ -116,8 +117,9 @@ jobs:
     - name: Build and test (release)
       if: matrix.profile == 'release'
       run: |
-        cargo test --profile server --no-fail-fast -p app -p server -p markdown --lib --bins
-        cargo test --profile server --no-fail-fast --test migration_core_tests
+        # One command, because a second one would compile SurrealDB again
+        cargo test --profile server --no-fail-fast -p app -p server -p markdown -p blog-workspace \
+          --lib --bins --test migration_core_tests
 
   # Leaves out the server integration tests: they stop the server with a kill
   # signal, and a killed process writes no coverage data.
