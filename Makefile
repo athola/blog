@@ -60,6 +60,7 @@ help:
 	@echo "  test-coverage       : Generate lcov coverage report"
 	@echo "  test-coverage-html  : Generate HTML coverage report"
 	@echo "  test-report         : Run nextest CI profile"
+	@echo "  clean-test-artifacts : Remove the test reports"
 	@echo ""
 	@echo "Database:"
 	@echo "  start-db            : Start a local SurrealDB if needed and apply the schema"
@@ -293,28 +294,21 @@ reset-db: stop-db
 
 ## --- Development workflow -------------------------------------------------
 
-watch:
+# Calls `make` by name: make runs any line with the variable MAKE even under -n.
+watch: start-db
 	$(ECHO_PREFIX) Starting development watch {Ctrl+C to stop}
-	@set -e; \
-	$(MAKE) start-db; \
-	trap 'echo "Stopping..."; $(MAKE) teardown; exit 0' INT TERM; \
+	@trap 'make --no-print-directory teardown' EXIT; trap 'exit 0' INT TERM; \
 	if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
-	cargo leptos watch; \
-	$(MAKE) teardown
+	cargo leptos watch
 
+# Other programs also use port 3002, so this only stops cargo-leptos there.
 teardown:
 	$(ECHO_PREFIX) Stopping development processes
-	@echo "Killing any processes on reload port 3002..."
-	@if command -v lsof >/dev/null 2>&1; then \
-		lsof -tiTCP:3002 -sTCP:LISTEN | xargs -r kill 2>/dev/null || true; \
-	elif command -v fuser >/dev/null 2>&1; then \
-		fuser -k 3002/tcp 2>/dev/null || true; \
-	elif command -v ss >/dev/null 2>&1; then \
-		pid=$$(ss -ltnp "sport = :3002" 2>/dev/null | grep -oP 'pid=\K[0-9]+' | head -1); \
-		if [ -n "$$pid" ]; then kill "$$pid" 2>/dev/null || true; fi; \
-	fi
+	@for pid in $$(lsof -tiTCP:3002 -sTCP:LISTEN 2>/dev/null || fuser 3002/tcp 2>/dev/null); do \
+		if [ "$$(ps -o comm= -p "$$pid")" = "cargo-leptos" ]; then kill "$$pid"; fi; \
+	done
 	@echo "Stopping database processes..."
-	@$(MAKE) -s stop-db 2>/dev/null || true
+	@bash $(SCRIPTS_DIR)/stop-db.sh
 	@echo "Development processes stopped"
 
 server:
