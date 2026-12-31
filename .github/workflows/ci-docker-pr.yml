@@ -39,7 +39,7 @@ jobs:
       - name: Check for the packages the build needs
         run: |
           failed=0
-          # clang compiles the ring crate
+          # clang compiles the ring and aws-lc-sys crates
           for package in clang pkg-config libssl-dev build-essential; do
             if ! grep -qE "^ +$package( |$)" Dockerfile; then
               echo "::error file=Dockerfile::$package is not installed"

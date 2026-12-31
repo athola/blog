@@ -8,6 +8,8 @@ on:
       - "tests/migration_core_tests.rs"
       - "scripts/install_surrealdb.sh"
       - "scripts/validate_migrations.sh"
+      - "scripts/apply_migrations.sh"
+      - "scripts/test_apply_migrations.sh"
       - ".github/actions/**"
       - ".github/workflows/migrations.yml"
   push:
@@ -18,7 +20,6 @@ permissions:
   contents: read
 
 jobs:
-  # No database needed
   migration-syntax-check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -27,6 +28,8 @@ jobs:
     - uses: ./.github/actions/install-surrealdb
     - name: Validate migration syntax
       run: ./scripts/validate_migrations.sh
+    - name: Migrate a database with old rows
+      run: ./scripts/test_apply_migrations.sh
 
   migration-integration-tests:
     runs-on: ubuntu-latest

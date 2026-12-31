@@ -56,7 +56,7 @@ help:
 	@echo "  test                : Run every test, including server integration"
 	@echo "  test-server-integration : Server integration tests only (needs surreal)"
 	@echo "  test-email          : Email-focused nextest suite"
-	@echo "  test-migrations     : Database migration tests only"
+	@echo "  test-migrations     : Database migration tests only (needs surreal)"
 	@echo "  test-coverage       : Generate lcov coverage report"
 	@echo "  test-coverage-html  : Generate HTML coverage report"
 	@echo "  test-report         : Run nextest CI profile"
@@ -176,6 +176,7 @@ test-server-integration: build-assets
 
 test-migrations:
 	$(ECHO_PREFIX) Running migration tests
+	@$(SCRIPTS_DIR)/test_apply_migrations.sh
 	@cargo test --test migration_core_tests
 
 test-report: install-test-tools
@@ -242,9 +243,10 @@ spellcheck:
 	$(ECHO_PREFIX) Running cargo spellcheck
 	@cargo spellcheck fix
 
+# cargo-machete, because cargo-udeps needs a nightly compiler.
 udeps:
 	$(ECHO_PREFIX) Checking for unused dependencies
-	@cargo udeps --workspace --all-targets
+	@cargo machete
 
 bloat:
 	$(ECHO_PREFIX) Inspecting the size of the server binary
@@ -258,6 +260,7 @@ precommit:
 	$(ECHO_PREFIX) Running pre-commit checks
 	@cargo fmt --all -- --check
 	@$(MAKE) lint
+	@$(MAKE) lint-tokens
 	@$(MAKE) lint-md
 	@./scripts/validate_migrations.sh
 

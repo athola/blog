@@ -15,7 +15,6 @@ on:
       - "Dockerfile"
       # Frontend assets and styling (affects build output)
       - "style/**/*.css"
-      - "style/**/*.js"
       - "public/**"
       - ".config/**"
       - ".cargo/audit.toml"
