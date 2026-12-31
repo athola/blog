@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use tokio_retry::{strategy::ExponentialBackoff, Retry};
+use tokio_retry::{RetryIf, strategy::ExponentialBackoff};
 use tracing::{error, warn};
 
 /// Configuration for retry behavior when invoking asynchronous operations.
 #[derive(Debug, Clone, Copy)]
 pub struct RetryConfig {
-    /// The initial delay in milliseconds before the first retry attempt.
+    /// The delay in milliseconds before the first retry. It doubles each time.
     pub initial_delay_millis: u64,
     /// The maximum delay in seconds between retry attempts.
     pub max_delay_secs: u64,
@@ -26,8 +26,9 @@ impl RetryConfig {
     }
 
     fn strategy(&self) -> impl Iterator<Item = Duration> + Clone {
-        // Creates an exponential backoff retry strategy based on the configuration.
-        ExponentialBackoff::from_millis(self.initial_delay_millis)
+        // `from_millis` takes the base of a power, not a delay.
+        ExponentialBackoff::from_millis(2)
+            .factor(self.initial_delay_millis / 2)
             .max_delay(Duration::from_secs(self.max_delay_secs))
             .take(self.max_retries as usize)
     }
@@ -45,122 +46,79 @@ impl Default for RetryConfig {
     }
 }
 
-/// Execute an asynchronous operation with retry/backoff semantics.
+/// Runs `operation`, and runs it again after each failure that `is_temporary`
+/// accepts, for as long as `config` allows.
 ///
-/// `context` is included in log messages to provide call-site visibility.
+/// `context` names the operation in the log.
+///
+/// # Errors
+///
+/// Returns the last error of `operation`.
 pub async fn retry_async<F, Fut, T, E>(
     context: &str,
     config: RetryConfig,
-    mut operation: F,
+    is_temporary: impl Fn(&E) -> bool,
+    operation: F,
 ) -> Result<T, E>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, E>>,
     E: std::fmt::Debug,
 {
-    let strategy = config.strategy();
-    let result = Retry::spawn(strategy, || {
-        let fut = operation();
-        async move {
-            match fut.await {
-                Ok(value) => Ok(value),
-                Err(err) => {
-                    warn!(error = ?err, retry_context = context, "Operation failed; retrying");
-                    Err(err)
-                }
-            }
+    let should_retry = |err: &E| {
+        let retry = is_temporary(err);
+        if retry {
+            warn!(error = ?err, context, "Operation failed");
         }
-    })
-    .await;
-
+        retry
+    };
+    let result = RetryIf::start(config.strategy(), operation, should_retry).await;
     if let Err(err) = &result {
-        error!(
-            error = ?err,
-            retry_context = context,
-            "Operation failed after exhausting retries"
-        );
+        error!(error = ?err, context, "Operation failed, giving up");
     }
-
     result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::cell::Cell;
 
-    #[test]
-    /// Tests that the `retry_async` function successfully completes after a few retries.
-    fn succeeds_after_retries() {
-        tokio_test::block_on(async {
-            let attempts = Arc::new(AtomicUsize::new(0));
-            let tracker = attempts.clone();
-
-            let result = retry_async("test_success", RetryConfig::default(), move || {
-                let tracker = tracker.clone();
-                async move {
-                    let current = tracker.fetch_add(1, Ordering::SeqCst);
-                    if current < 2 {
-                        Err::<_, &'static str>("fail")
-                    } else {
-                        Ok::<_, &'static str>("ok")
-                    }
-                }
-            })
-            .await;
-
-            assert_eq!(result.unwrap(), "ok");
-            assert_eq!(attempts.load(Ordering::SeqCst), 3);
-        });
+    /// The result, and how often the operation ran. It fails `failures` times.
+    fn run(failures: u32, is_temporary: bool) -> (Result<&'static str, &'static str>, u32) {
+        let attempts = Cell::new(0);
+        let config = RetryConfig::new(2, 1, 3);
+        let result = tokio_test::block_on(retry_async(
+            "test",
+            config,
+            |_| is_temporary,
+            || {
+                attempts.set(attempts.get() + 1);
+                let failed = attempts.get() <= failures;
+                async move { if failed { Err("no") } else { Ok("yes") } }
+            },
+        ));
+        (result, attempts.get())
     }
 
     #[test]
-    /// Tests that the `retry_async` function returns an error after exhausting all retry attempts.
-    fn returns_error_after_exhausting_retries() {
-        tokio_test::block_on(async {
-            let attempts = Arc::new(AtomicUsize::new(0));
-            let tracker = attempts.clone();
-
-            let config = RetryConfig::default();
-            let result: Result<(), &str> = retry_async("test_failure", config, move || {
-                let tracker = tracker.clone();
-                async move {
-                    tracker.fetch_add(1, Ordering::SeqCst);
-                    Err("nope")
-                }
-            })
-            .await;
-
-            assert!(result.is_err());
-            assert_eq!(
-                attempts.load(Ordering::SeqCst),
-                config.max_retries as usize + 1
-            );
-        });
+    fn retries_temporary_failures_a_limited_number_of_times() {
+        assert_eq!(run(0, true), (Ok("yes"), 1));
+        assert_eq!(run(2, true), (Ok("yes"), 3));
+        assert_eq!(run(9, true), (Err("no"), 4));
     }
 
     #[test]
-    /// Tests that the `retry_async` function correctly applies a custom `RetryConfig`.
-    fn honors_custom_config() {
-        tokio_test::block_on(async {
-            let config = RetryConfig::new(10, 1, 5);
-            let attempts = Arc::new(AtomicUsize::new(0));
-            let tracker = attempts.clone();
+    fn does_not_retry_permanent_failures() {
+        assert_eq!(run(2, false), (Err("no"), 1));
+    }
 
-            let _ = retry_async("custom_config", config, move || {
-                let tracker = tracker.clone();
-                async move {
-                    tracker.fetch_add(1, Ordering::SeqCst);
-                    Err::<(), &str>("fail")
-                }
-            })
-            .await;
-
-            assert_eq!(
-                attempts.load(Ordering::SeqCst),
-                config.max_retries as usize + 1
-            );
-        });
+    #[test]
+    fn delays_double_up_to_the_longest() {
+        let delays = |config: RetryConfig| -> Vec<u128> {
+            config.strategy().map(|delay| delay.as_millis()).collect()
+        };
+        assert_eq!(delays(RetryConfig::default()), [50, 100, 200]);
+        assert_eq!(delays(RetryConfig::new(400, 1, 4)), [400, 800, 1000, 1000]);
     }
 }

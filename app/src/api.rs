@@ -1,1535 +1,717 @@
-//! This module provides server functions for the blog application's API,
-//! facilitating interactions with the SurrealDB database.
-//!
-//! It includes functions for fetching posts, managing tags, handling contact form
-//! submissions, retrieving references, and managing activity streams.
-//! The module also contains various helper functions for query building,
-//! data serialization/deserialization, and error handling.
-//!
-//! All database operations are wrapped with a retry mechanism to enhance resilience.
+//! The server functions: what pages read and send, also open to other programs
+//! under `/api`. See wiki/API-Reference.md.
 
-#![allow(deprecated)]
-
-extern crate alloc;
-use alloc::collections::BTreeMap;
 use leptos::prelude::{ServerFnError, server};
 use leptos::server_fn::codec::GetUrl;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[cfg(feature = "ssr")]
-use leptos::server_fn::error::NoCustomError;
+use crate::{
+    db::{self, query_with_retry},
+    set_status,
+    types::ActivityRow,
+};
 #[cfg(feature = "ssr")]
-use shared_utils::{RetryConfig, retry_async};
+use axum::http::StatusCode;
 #[cfg(feature = "ssr")]
-use std::time::Duration;
+use lettre::Address;
 #[cfg(feature = "ssr")]
-use tokio_retry::{Retry, strategy::ExponentialBackoff};
+use surrealdb::{Connection, Surreal};
 
-#[cfg(feature = "ssr")]
-use crate::types::Activity;
-use crate::types::{Post, Reference};
-#[cfg(feature = "ssr")]
-use surrealdb::RecordId;
+use crate::types::{Activity, NewActivity, Post, PostCard, Reference};
 
-#[cfg(any(feature = "ssr", test))]
-const ACTIVITIES_PER_PAGE: usize = 10;
+/// Page size of [`select_activities`]. A shorter page is the last one.
+pub const ACTIVITIES_PER_PAGE: usize = 10;
 
-/// Validates that a slug contains only safe characters for use in database queries.
-///
-/// Valid slugs contain only alphanumeric characters, hyphens, and underscores.
-/// This prevents potential injection attacks when interpolating slugs into queries.
-///
-/// # Arguments
-///
-/// * `slug` - The slug string to validate.
-///
-/// # Returns
-///
-/// `true` if the slug is safe, `false` otherwise.
-#[cfg(any(feature = "ssr", test))]
-fn is_valid_slug(slug: &str) -> bool {
-    !slug.is_empty()
-        && slug.len() <= 200
-        && slug
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+/// The last page of [`select_activities`] anyone gets.
+#[cfg(feature = "ssr")]
+const LAST_ACTIVITIES_PAGE: usize = 100_000;
+
+/// Activities listed under each project by [`select_project_activities`].
+#[cfg(feature = "ssr")]
+const ACTIVITIES_PER_PROJECT: usize = 3;
+
+/// The most tags one request may ask for.
+#[cfg(feature = "ssr")]
+const MOST_TAGS: usize = 20;
+
+/// The database handle from the request context.
+#[cfg(feature = "ssr")]
+fn database() -> std::sync::Arc<Surreal<db::Client>> {
+    leptos::prelude::expect_context::<crate::types::AppState>()
+        .db
+        .current()
 }
 
-/// Validates that a tag contains only safe characters for use in database queries.
-///
-/// Valid tags contain only alphanumeric characters, hyphens, underscores, and spaces.
-///
-/// # Arguments
-///
-/// * `tag` - The tag string to validate.
-///
-/// # Returns
-///
-/// `true` if the tag is safe, `false` otherwise.
+/// What visitors learn about a database error. The details are in the log, and
+/// can name the server.
 #[cfg(feature = "ssr")]
-fn is_valid_tag(tag: &str) -> bool {
-    !tag.is_empty()
-        && tag.len() <= 100
-        && tag
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ')
+fn database_error(_: db::Error) -> ServerFnError {
+    ServerFnError::new("The database didn't answer")
 }
 
-/// Fetches a list of blog posts from the database.
-///
-/// Posts can be filtered by a list of tags. If no tags are provided,
-/// all published posts are returned. Posts are ordered by creation date (descending).
-/// The `created_at` timestamp is also formatted for display.
-///
-/// # Arguments
-///
-/// * `tags` - An optional `Vec<String>` to filter posts by.
-///
-/// # Returns
-///
-/// A `Result` containing a `Vec<Post>` on success, or a `ServerFnError` on failure.
+/// Lists published posts in full, newest first. With `tags`, those that have at
+/// least one of them.
 #[server(endpoint = "/posts")]
 pub async fn select_posts(
     #[server(default)] tags: Vec<String>,
 ) -> Result<Vec<Post>, ServerFnError> {
-    use crate::types::AppState;
-    use chrono::{DateTime, Utc};
-    use leptos::prelude::expect_context;
-
-    let AppState { db, .. } = expect_context::<AppState>();
-    let db = db.as_ref();
-
-    // Use parameterized queries to prevent SQL injection
-    let mut posts: Vec<Post> = if tags.is_empty() {
-        let mut query = retry_async("select_posts", RetryConfig::default(), || async {
-            db.query(
-                "SELECT *, author.* FROM post WHERE is_published = true ORDER BY created_at DESC",
-            )
-            .await
-        })
-        .await
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Database error: {e}")))?;
-        query
-            .take(0)
-            .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))?
-    } else {
-        // Validate all tags as secondary defense layer
-        for tag in &tags {
-            if !is_valid_tag(tag) {
-                return Err(ServerFnError::<NoCustomError>::ServerError(format!(
-                    "Invalid tag format: '{}'",
-                    tag.chars().take(50).collect::<String>()
-                )));
-            }
-        }
-        // Use parameterized query with array binding
-        let tags_param = tags.clone();
-        let mut query = retry_async("select_posts", RetryConfig::default(), || {
-            let t = tags_param.clone();
-            async move {
-                db.query("SELECT *, author.* FROM post WHERE tags CONTAINSANY $tags ORDER BY created_at DESC")
-                    .bind(("tags", t))
-                    .await
-            }
-        })
-        .await
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Database error: {e}")))?;
-        query
-            .take(0)
-            .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))?
-    };
-    for post in &mut posts.iter_mut() {
-        if let Ok(parsed_date) = DateTime::parse_from_rfc3339(&post.created_at) {
-            let date_time = parsed_date.with_timezone(&Utc);
-            let naive_date = date_time.date_naive();
-            let formatted_date = naive_date.format("%b %-d, %Y").to_string();
-            post.created_at = formatted_date;
-        }
+    if tags.len() > MOST_TAGS {
+        set_status(StatusCode::BAD_REQUEST);
+        return Err(<ServerFnError>::Args(format!(
+            "At most {MOST_TAGS} tags at once"
+        )));
     }
-
-    Ok(posts)
+    db::published_posts(&database(), &tags, None)
+        .await
+        .map_err(database_error)
 }
 
-/// Fetches all unique tags from published posts and returns them with their counts.
-///
-/// The tags are returned in a `BTreeMap` where the key is the tag name and the
-/// value is the count of posts associated with that tag.
-///
-/// # Returns
-///
-/// A `Result` containing a `BTreeMap<String, usize>` on success, or a `ServerFnError` on failure.
+/// Lists every published post, newest first, without its text or author.
+#[server(prefix = "/api", endpoint = "post_cards", input = GetUrl)]
+pub async fn select_post_cards() -> Result<Vec<PostCard>, ServerFnError> {
+    let db = database();
+    query_with_retry("select_post_cards", || async {
+        let query = "SELECT title, summary, slug, tags, read_time ?? 0 AS read_time, created_at
+             FROM post WHERE is_published = true AND slug != NONE ORDER BY created_at DESC";
+        Ok(db.query(query).await?.take(0)?)
+    })
+    .await
+    .map_err(database_error)
+}
+
+/// Every tag of a published post, with the number of posts that have it.
 #[server(endpoint = "/tags")]
 pub async fn select_tags() -> Result<BTreeMap<String, usize>, ServerFnError> {
-    use crate::types::AppState;
-    use leptos::prelude::expect_context;
-
-    let AppState { db, .. } = expect_context::<AppState>();
-    let db = db.as_ref();
-
-    let query = "
-    LET $tags = SELECT tags FROM post;
-    array::flatten($tags.map(|$t| $t.tags));
-    "
-    .to_owned();
-    let mut query = retry_async("select_tags", RetryConfig::default(), || async {
-        db.query(&query).await
+    let db = database();
+    let tags: Vec<Vec<String>> = query_with_retry("select_tags", || async {
+        let query = "SELECT VALUE tags FROM post WHERE is_published = true AND slug != NONE";
+        Ok(db.query(query).await?.take(0)?)
     })
     .await
-    .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Database error: {e}")))?;
-    let tags = query
-        .take::<Vec<String>>(1)
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))?;
-    let mut tag_map = BTreeMap::<String, usize>::new();
-    for tag in tags {
-        *tag_map.entry(tag).or_insert(0) += 1;
+    .map_err(database_error)?;
+    let mut counts = BTreeMap::new();
+    for tag in tags.into_iter().flatten() {
+        *counts.entry(tag).or_default() += 1;
     }
-
-    Ok(tag_map)
+    Ok(counts)
 }
 
-/// Fetches a single blog post by its slug.
-///
-/// The post's content is processed from Markdown to HTML, and the `created_at`
-/// timestamp is formatted for display.
-///
-/// # Arguments
-///
-/// * `slug` - A `String` representing the unique slug of the post.
-///
-/// # Returns
-///
-/// A `Result` containing a `Post` on success, or a `ServerFnError` if the post
-/// is not found or a database error occurs.
+/// A published post by its slug, with its text as HTML. `None` if there is none.
 #[server(endpoint = "/post")]
-pub async fn select_post(slug: String) -> Result<Post, ServerFnError> {
-    use crate::types::AppState;
-    use chrono::{DateTime, Utc};
-    use leptos::prelude::expect_context;
-    use markdown::process_markdown;
-
-    let AppState { db, .. } = expect_context::<AppState>();
-    let db = db.as_ref();
-
-    // Validate slug format as secondary defense layer
-    if !is_valid_slug(&slug) {
-        return Err(ServerFnError::<NoCustomError>::ServerError(format!(
-            "Invalid slug format: '{}'",
-            slug.chars().take(50).collect::<String>()
-        )));
-    }
-
-    // Use parameterized query to prevent SQL injection
-    let slug_param = slug.clone();
-    let mut query = retry_async("select_post", RetryConfig::default(), || {
-        let s = slug_param.clone();
-        async move {
-            db.query("SELECT *, author.* FROM post WHERE slug = $slug")
-                .bind(("slug", s))
-                .await
-        }
+pub async fn select_post(slug: String) -> Result<Option<Post>, ServerFnError> {
+    let db = database();
+    let post: Option<Post> = query_with_retry("select_post", || async {
+        let query = "SELECT title, summary, body, tags, slug, read_time ?? 0 AS read_time,
+                created_at, updated_at, header_image, { name: author.name ?? '' } AS author
+             FROM post WHERE slug = $slug AND is_published = true LIMIT 1";
+        let mut result = db.query(query).bind(("slug", slug.clone())).await?;
+        Ok(result.take(0)?)
     })
     .await
-    .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Database error: {e}")))?;
-    let post: Vec<Post> = query
-        .take(0)
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))?;
-    let mut post = match post.first() {
-        Some(first_post) => first_post.clone(),
-        None => {
-            return Err(ServerFnError::Request(
-                "Failed to retrieve first post".to_owned(),
-            ));
-        }
+    .map_err(database_error)?;
+    let Some(mut post) = post else {
+        return Ok(None);
     };
-
-    let date_time = DateTime::parse_from_rfc3339(&post.created_at)?.with_timezone(&Utc);
-    let naive_date = date_time.date_naive();
-    let formatted_date = naive_date.format("%b %-d").to_string();
-    post.created_at = formatted_date;
-    post.body = process_markdown(&post.body)?;
-
-    Ok(post)
+    post.body = markdown::process_markdown(&post.body).map_err(|error| {
+        tracing::error!(slug, %error, "Markdown of a post not rendered");
+        ServerFnError::new("The post can't be shown")
+    })?;
+    Ok(Some(post))
 }
 
-/// Increments the `total_views` count for a specific post.
-///
-/// # Arguments
-///
-/// * `id` - A `String` representing the unique ID of the post.
-///
-/// # Returns
-///
-/// A `Result` indicating success (`()`) or a `ServerFnError` on failure.
-#[server(endpoint = "/increment_views")]
-pub async fn increment_views(id: String) -> Result<(), ServerFnError> {
-    use crate::types::AppState;
-    use leptos::prelude::expect_context;
+/// Where the contact form leads once the message is on its way.
+#[cfg(feature = "ssr")]
+const MESSAGE_SENT: &str = "/contact?sent=true";
 
-    let AppState { db, .. } = expect_context::<AppState>();
-    let db = db.as_ref();
-
-    // Validate id format as secondary defense layer
-    if !is_valid_slug(&id) {
-        return Err(ServerFnError::<NoCustomError>::ServerError(format!(
-            "Invalid post id format: '{}'",
-            id.chars().take(50).collect::<String>()
-        )));
-    }
-
-    // Use parameterized query to prevent SQL injection
-    // SurrealDB record ID syntax: type:id (e.g., post:abc123)
-    let id_param = id.clone();
-    retry_async("increment_views", RetryConfig::default(), || {
-        let i = id_param.clone();
-        async move {
-            db.query("UPDATE type::thing('post', $id) SET total_views = total_views + 1")
-                .bind(("id", i))
-                .await
-        }
-    })
-    .await
-    .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Database error: {e}")))?;
-
-    Ok(())
-}
-
-/// Contact form submission data.
-///
-/// # Security
-/// - The `website` field acts as a honeypot to detect automated bots.
-///   Legitimate users (with browsers) won't see or fill this field.
-/// - If `website` is not empty, the submission is rejected as likely bot traffic.
+/// A message from the contact form.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ContactRequest {
     pub name: String,
     pub email: String,
     pub subject: String,
     pub message: String,
-    /// Honeypot field - should be empty for legitimate submissions.
-    /// Bots often auto-fill all fields, so we check this server-side.
+    /// Hidden from people. Programs that fill in every field give themselves away.
     #[serde(default)]
     pub website: Option<String>,
 }
 
-/// Sanitizes a string by escaping HTML entities to prevent XSS attacks.
-///
-/// This function replaces dangerous HTML characters with their entity equivalents.
+/// The parts of a message, checked.
 #[cfg(feature = "ssr")]
-fn sanitize_html(input: &str) -> String {
-    let mut result = String::with_capacity(input.len());
-    for c in input.chars() {
-        match c {
-            '&' => result.push_str("&amp;"),
-            '<' => result.push_str("&lt;"),
-            '>' => result.push_str("&gt;"),
-            '"' => result.push_str("&quot;"),
-            '\'' => result.push_str("&#x27;"),
-            '/' => result.push_str("&#x2F;"),
-            '`' => result.push_str("&#x60;"),
-            _ => result.push(c),
-        }
-    }
-    result
+#[derive(Debug, PartialEq)]
+struct Letter {
+    name: String,
+    email: Address,
+    subject: String,
+    message: String,
 }
 
-/// Validates an email address format (basic validation).
 #[cfg(feature = "ssr")]
-fn validate_contact_email(input: &str) -> Result<String, String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Err("Email cannot be empty".to_string());
+impl Letter {
+    /// # Errors
+    ///
+    /// Tells the sender what is wrong with a field.
+    fn new(data: &ContactRequest) -> Result<Self, String> {
+        // Every mail server takes ASCII, and visitors have no address without a dot.
+        let email = data
+            .email
+            .trim()
+            .parse::<Address>()
+            .ok()
+            .filter(|address| address.domain().contains('.') && data.email.is_ascii())
+            .ok_or("That email address doesn't look right.")?;
+        Ok(Self {
+            name: required(&data.name, "Name", 100, &[])?,
+            email,
+            subject: required(&data.subject, "Subject", 200, &[])?,
+            message: required(&data.message, "Message", 5000, &['\n', '\t'])?,
+        })
     }
-    if trimmed.len() > 254 {
-        return Err("Email too long".to_string());
+
+    /// The text of the mail. Mail programs show it as it is.
+    fn text(&self) -> String {
+        format!("From: {} ({})\n\n{}\n", self.name, self.email, self.message)
     }
-    if !trimmed.contains('@') || !trimmed.contains('.') {
-        return Err("Invalid email format".to_string());
-    }
-    Ok(trimmed.to_lowercase())
 }
 
-/// Handles contact form submissions by sending an email.
+/// Checks a field and removes the space around it. Of the control characters,
+/// only `allowed` may be in it.
+#[cfg(feature = "ssr")]
+fn required(value: &str, field: &str, longest: usize, allowed: &[char]) -> Result<String, String> {
+    // Browsers send "\r\n" for a line break, but count it as one character.
+    let value = value.replace("\r\n", "\n").trim().to_string();
+    if value.is_empty() {
+        return Err(format!("{field} is empty."));
+    }
+    if value.chars().count() > longest {
+        return Err(format!(
+            "{field} is too long. The limit is {longest} characters."
+        ));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() && !allowed.contains(&c))
+    {
+        return Err(format!("{field} contains a character that can't be sent."));
+    }
+    Ok(value)
+}
+
+/// Whether the browser sent a plain form, without the app. It is led back to
+/// the page, which a status of its own would prevent.
+#[cfg(feature = "ssr")]
+fn is_plain_form() -> bool {
+    leptos::prelude::use_context::<axum::http::request::Parts>()
+        .and_then(|request| {
+            let accept = request.headers.get(axum::http::header::ACCEPT)?;
+            Some(accept.to_str().ok()?.contains("text/html"))
+        })
+        .unwrap_or_default()
+}
+
+/// Mails a message from the contact form to the site's owner.
 ///
-/// This function constructs an email from the `ContactRequest` data and attempts
-/// to send it using an SMTP transport. It includes an exponential backoff retry
-/// mechanism to enhance reliability in case of transient email sending failures.
+/// # Errors
 ///
-/// SMTP configuration (host, user, password) is loaded from environment variables.
-///
-/// # Security
-///
-/// - All user inputs are sanitized to prevent XSS in email clients
-/// - Email format is validated before processing
-/// - Honeypot field is checked for bot detection
-///
-/// # Arguments
-///
-/// * `data` - A `ContactRequest` struct containing the sender's details and message.
-///
-/// # Returns
-///
-/// A `Result` indicating success (`()`) or a `ServerFnError` on failure (e.g.,
-/// SMTP configuration issues, email sending failures after retries).
+/// `ServerFnError::Args` tells the sender which field to change. Any other error
+/// is ours, and the log has the details.
 #[server(endpoint = "/contact")]
 pub async fn contact(data: ContactRequest) -> Result<(), ServerFnError> {
-    use lettre::{
-        AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor,
-        message::header::ContentType, transport::smtp::authentication::Credentials,
-    };
-    use std::env;
-
-    // Anti-bot protection: Validate honeypot field.
-    // Legitimate users won't see or fill this field, but bots often auto-fill all fields.
-    if let Some(ref website) = data.website
-        && !website.is_empty()
-    {
-        tracing::warn!("Contact form rejected: honeypot field was filled (likely bot)");
-        // Return success to avoid tipping off bots - they think it worked
+    if data.website.as_ref().is_some_and(|text| !text.is_empty()) {
+        tracing::warn!("Contact message dropped: a program filled in the hidden field");
+        // Looks like success, so that the program doesn't try something else.
+        leptos_axum::redirect(MESSAGE_SENT);
         return Ok(());
     }
-
-    // Validate and sanitize all user inputs to prevent XSS in email clients
-    let validated_email =
-        validate_contact_email(&data.email).map_err(ServerFnError::<NoCustomError>::ServerError)?;
-
-    let sanitized_name = sanitize_html(data.name.trim());
-    if sanitized_name.is_empty() {
-        return Err(ServerFnError::<NoCustomError>::ServerError(
-            "Name cannot be empty".to_string(),
-        ));
-    }
-    if sanitized_name.len() > 100 {
-        return Err(ServerFnError::<NoCustomError>::ServerError(
-            "Name too long (max 100 characters)".to_string(),
-        ));
-    }
-
-    let sanitized_subject = sanitize_html(data.subject.trim());
-    if sanitized_subject.is_empty() {
-        return Err(ServerFnError::<NoCustomError>::ServerError(
-            "Subject cannot be empty".to_string(),
-        ));
-    }
-    if sanitized_subject.len() > 200 {
-        return Err(ServerFnError::<NoCustomError>::ServerError(
-            "Subject too long (max 200 characters)".to_string(),
-        ));
-    }
-
-    let sanitized_message = sanitize_html(data.message.trim());
-    if sanitized_message.is_empty() {
-        return Err(ServerFnError::<NoCustomError>::ServerError(
-            "Message cannot be empty".to_string(),
-        ));
-    }
-    if sanitized_message.len() > 5000 {
-        return Err(ServerFnError::<NoCustomError>::ServerError(
-            "Message too long (max 5000 characters)".to_string(),
-        ));
-    }
-
-    let mailer = AsyncSmtpTransport::<Tokio1Executor>::relay(&env::var("SMTP_HOST")?)?
-        .credentials(Credentials::new(
-            env::var("SMTP_USER")?,
-            env::var("SMTP_PASSWORD")?,
-        ))
-        .build::<Tokio1Executor>();
-
-    // Build email body using sanitized inputs
-    let email_body = format!(
-        "From: {} ({})\n\nMessage:\n{}",
-        sanitized_name, validated_email, sanitized_message
-    );
-
-    let email = Message::builder()
-        .from(env::var("SMTP_USER")?.parse()?)
-        .to(env::var("SMTP_USER")?.parse()?)
-        .subject(format!("{} - {}", validated_email, sanitized_subject))
-        .header(ContentType::TEXT_PLAIN)
-        .body(email_body)?;
-
-    // Configure email sending with exponential backoff for resilience.
-    let retry_strategy = ExponentialBackoff::from_millis(200)
-        .max_delay(Duration::from_secs(10))
-        .take(3); // Attempt email delivery up to 3 times.
-
-    match Retry::spawn(retry_strategy, || async {
-        match mailer.send(email.clone()).await {
-            Ok(response) => {
-                tracing::info!("Email sent successfully: {response:?}");
-                Ok(())
-            }
-            Err(email_err) => {
-                tracing::warn!("Failed to send email, retrying: {email_err:?}");
-                Err(email_err)
-            }
+    let letter = Letter::new(&data).map_err(|problem| {
+        if !is_plain_form() {
+            set_status(StatusCode::BAD_REQUEST);
         }
-    })
-    .await
-    {
-        Ok(_) => {
-            tracing::info!("Email sent successfully with retries");
-            Ok(())
-        }
-        Err(email_err) => {
-            tracing::error!("Failed to send email after retries: {email_err:?}");
-            Err(ServerFnError::from(email_err))
-        }
-    }
-}
-
-/// Fetches a list of published references from the database.
-///
-/// References are ordered by creation date (descending).
-///
-/// # Returns
-///
-/// A `Result` containing a `Vec<Reference>` on success, or a `ServerFnError` on failure.
-#[server(endpoint = "/references")]
-pub async fn select_references() -> Result<Vec<Reference>, ServerFnError> {
-    use crate::types::AppState;
-    use leptos::prelude::expect_context;
-
-    let AppState { db, .. } = expect_context::<AppState>();
-    let db = db.as_ref();
-
-    let query_str = "SELECT * from reference WHERE is_published = true ORDER BY created_at DESC;";
-    let mut query = retry_async("select_references", RetryConfig::default(), || async {
-        db.query(query_str).await
-    })
-    .await
-    .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Database error: {e}")))?;
-    let references = query
-        .take::<Vec<Reference>>(0)
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))?;
-    Ok(references)
-}
-
-/// Represents pagination parameters for fetching data.
-#[derive(Deserialize)]
-pub struct Pagination {
-    pub page: usize,
-}
-
-/// Creates a new activity record in the database.
-///
-/// This server function uses SurrealDB's native API to create the activity record.
-/// It includes a retry mechanism for database operations to handle transient errors.
-///
-/// # Arguments
-///
-/// * `activity` - The `Activity` struct containing the data for the new record.
-///
-/// # Returns
-///
-/// A `Result` indicating success (`()`) or a `ServerFnError` on failure
-/// (e.g., database error, serialization failure).
-#[server(prefix = "/api/activities", endpoint = "create")]
-pub async fn create_activity(
-    api_key: String,
-    activity: crate::types::Activity,
-) -> Result<(), ServerFnError> {
-    use crate::types::AppState;
-    use leptos::prelude::expect_context;
-
-    // Verify the caller-supplied API key against the server-side secret.
-    let expected_key = std::env::var("ACTIVITY_API_KEY").unwrap_or_default();
-    if expected_key.is_empty() || api_key != expected_key {
-        return Err(ServerFnError::<NoCustomError>::ServerError(
-            "Forbidden: invalid or missing API key".to_string(),
-        ));
-    }
-
-    let AppState { db, .. } = expect_context::<AppState>();
-    let db = db.as_ref();
-
-    // Use SurrealDB's native API for creating records
-    let create_result: Result<(), String> =
-        retry_async("create_activity", RetryConfig::default(), || async {
-            let _: Option<Activity> = if let Some(id) = activity.id.clone() {
-                // Convert Thing to RecordId
-                // Note: We need to remove the id field from content since we're specifying it in the create call
-                let mut content_activity = activity.clone();
-                content_activity.id = None;
-
-                // Convert Thing to RecordId by extracting table and id
-                let table: &str = &id.tb;
-                let id_str = id.id.to_string();
-                let record_id = RecordId::from((table, id_str.as_str()));
-                db.create::<Option<Activity>>(record_id)
-                    .content(content_activity)
-                    .await
-                    .map_err(|e| e.to_string())?
-            } else {
-                db.create::<Option<Activity>>("activity")
-                    .content(activity.clone())
-                    .await
-                    .map_err(|e| e.to_string())?
-            };
-            Ok(())
-        })
-        .await;
-
-    create_result
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Database error: {e}")))?;
-
+        <ServerFnError>::Args(problem)
+    })?;
+    send(&letter).await.map_err(|error| {
+        tracing::error!(error, "Contact message not sent");
+        ServerFnError::new("The message wasn't sent")
+    })?;
+    tracing::info!("Contact message sent");
+    leptos_axum::redirect(MESSAGE_SENT);
     Ok(())
 }
 
-/// Selects activity records from the database with pagination.
+/// Hands a message to the mail server, for the account's own mailbox.
 ///
-/// This server function constructs a SurrealQL `SELECT` query to fetch a page
-/// of activity records, ordered by creation date. It includes a retry mechanism
-/// for database operations and deserializes the raw SurrealDB `Value`s into
-/// `Activity` structs.
+/// # Errors
 ///
-/// # Arguments
-///
-/// * `page` - The 0-indexed page number of activities to retrieve.
-///
-/// # Returns
-///
-/// A `Result` containing a `Vec<Activity>` on success, or a `ServerFnError` on failure
-/// (e.g., database error, deserialization failure).
+/// Says why, for the log.
+#[cfg(feature = "ssr")]
+async fn send(letter: &Letter) -> Result<(), String> {
+    use core::time::Duration;
+    use lettre::message::{Mailbox, header::ContentType};
+    use lettre::transport::smtp::{self, authentication::Credentials};
+    use lettre::{AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor};
+    use shared_utils::{RetryConfig, retry_async};
+
+    let setting = |name: &str| match std::env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(value),
+        _ => Err(format!("{name} is not set")),
+    };
+    let (host, user) = (setting("SMTP_HOST")?, setting("SMTP_USER")?);
+    let own: Mailbox = user
+        .parse()
+        .map_err(|error| format!("SMTP_USER is not an email address: {error}"))?;
+    let mail = Message::builder()
+        .from(own.clone())
+        .to(own)
+        .reply_to(Mailbox::new(
+            Some(letter.name.clone()),
+            letter.email.clone(),
+        ))
+        .subject(format!("{} - {}", letter.email, letter.subject))
+        .header(ContentType::TEXT_PLAIN)
+        .body(letter.text())
+        .map_err(|error| error.to_string())?;
+    let mailer = AsyncSmtpTransport::<Tokio1Executor>::relay(&host)
+        .map_err(|error| format!("SMTP_HOST: {error}"))?
+        .credentials(Credentials::new(user, setting("SMTP_PASSWORD")?))
+        .timeout(Some(Duration::from_secs(10)))
+        .build::<Tokio1Executor>();
+
+    // Only when the server asks for it. After a lost answer, the message may
+    // have been delivered.
+    let delivery = retry_async(
+        "contact_mail",
+        RetryConfig::new(500, 2, 2),
+        smtp::Error::is_transient,
+        || mailer.send(mail.clone()),
+    );
+    match tokio::time::timeout(Duration::from_secs(20), delivery).await {
+        Ok(result) => result.map(drop).map_err(|error| error.to_string()),
+        Err(_) => Err("The mail server didn't answer".to_string()),
+    }
+}
+
+/// Lists published projects, newest first.
+#[server(endpoint = "/references")]
+pub async fn select_references() -> Result<Vec<Reference>, ServerFnError> {
+    let db = database();
+    query_with_retry("select_references", || async {
+        let query = "SELECT * FROM reference WHERE is_published = true ORDER BY created_at DESC";
+        Ok(db.query(query).await?.take(0)?)
+    })
+    .await
+    .map_err(database_error)
+}
+
+/// The GitHub repository a URL points into, as `https://github.com/owner/name`
+/// in lower case, like the field `repository` of an activity. `None` for
+/// anything else.
+#[cfg(feature = "ssr")]
+fn github_repo(url: &str) -> Option<String> {
+    let url = url.trim().to_lowercase();
+    let host_and_path = url.split_once("://")?.1;
+    let path = host_and_path
+        .strip_prefix("www.")
+        .unwrap_or(host_and_path)
+        .strip_prefix("github.com/")?;
+    let mut parts = path.split(['/', '?', '#']).filter(|part| !part.is_empty());
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    Some(format!("https://github.com/{owner}/{name}"))
+}
+
+/// The newest activities whose source is in each project's repository, keyed
+/// by the project's URL. Projects without any are left out.
+#[cfg(feature = "ssr")]
+async fn query_project_activities<C: Connection>(
+    db: &Surreal<C>,
+) -> Result<BTreeMap<String, Vec<Activity>>, db::Error> {
+    let urls: Vec<String> = db
+        .query("SELECT VALUE url FROM reference WHERE is_published = true")
+        .await?
+        .take(0)?;
+    let (urls, repos): (Vec<String>, Vec<String>) = urls
+        .into_iter()
+        .filter_map(|url| github_repo(&url).map(|repo| (url, repo)))
+        .unzip();
+    let activities: Vec<Vec<ActivityRow>> = db
+        .query(
+            "RETURN $repos.map(|$repo| (
+                SELECT * FROM activity WHERE repository = $repo
+                ORDER BY created_at DESC LIMIT $limit
+            ))",
+        )
+        .bind(("repos", repos))
+        .bind(("limit", ACTIVITIES_PER_PROJECT))
+        .await?
+        .take(0)?;
+    Ok(urls
+        .into_iter()
+        .zip(activities)
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(url, rows)| (url, rows.into_iter().map(Activity::from).collect()))
+        .collect())
+}
+
+/// The latest activities of each published project on GitHub, newest first, by
+/// [`Reference::url`].
+#[server(prefix = "/api", endpoint = "project_activities", input = GetUrl)]
+pub async fn select_project_activities() -> Result<BTreeMap<String, Vec<Activity>>, ServerFnError> {
+    let db = database();
+    query_with_retry("select_project_activities", || {
+        query_project_activities(&db)
+    })
+    .await
+    .map_err(database_error)
+}
+
+/// One page of activities, newest first.
+#[cfg(feature = "ssr")]
+async fn query_activities_page<C: Connection>(
+    db: &Surreal<C>,
+    page: usize,
+) -> Result<Vec<Activity>, db::Error> {
+    let start = page.min(LAST_ACTIVITIES_PAGE) * ACTIVITIES_PER_PAGE;
+    let rows: Vec<ActivityRow> = db
+        .query("SELECT * FROM activity ORDER BY created_at DESC LIMIT $limit START $start")
+        .bind(("limit", ACTIVITIES_PER_PAGE))
+        .bind(("start", start))
+        .await?
+        .take(0)?;
+    Ok(rows.into_iter().map(Activity::from).collect())
+}
+
+/// Lists activities, newest first, [`ACTIVITIES_PER_PAGE`] at a time. The first
+/// page is 0.
 #[server(prefix = "/api", endpoint = "activities", input = GetUrl)]
 pub async fn select_activities(
     #[server(default)] page: usize,
-) -> Result<Vec<crate::types::Activity>, ServerFnError> {
-    use crate::types::AppState;
-    use leptos::prelude::expect_context;
-
-    let AppState { db, .. } = expect_context::<AppState>();
-    let db = db.as_ref();
-
-    // Use SurrealDB's native API for selecting records
-    let start = page * ACTIVITIES_PER_PAGE;
-    let activities: Vec<Activity> =
-        retry_async("select_activities", RetryConfig::default(), || async {
-            let result: Vec<Activity> = db
-                .query("SELECT * FROM activity ORDER BY created_at DESC LIMIT $limit START $start")
-                .bind(("limit", ACTIVITIES_PER_PAGE))
-                .bind(("start", start))
-                .await
-                .map_err(|e| {
-                    ServerFnError::<NoCustomError>::ServerError(format!("Database error: {e}"))
-                })?
-                .take(0)
-                .map_err(|e| {
-                    ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}"))
-                })?;
-            Ok::<_, ServerFnError>(result)
-        })
+) -> Result<Vec<Activity>, ServerFnError> {
+    let db = database();
+    query_with_retry("select_activities", || query_activities_page(&db, page))
         .await
-        .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Database error: {e}")))?;
-
-    Ok(activities)
+        .map_err(database_error)
 }
 
-#[cfg(test)]
+/// Whether `supplied` is the key. Takes as long for a nearly right key as for a
+/// wrong one. Without an expected key, none is right.
+#[cfg(feature = "ssr")]
+fn key_accepted(expected: &str, supplied: &str) -> bool {
+    let differences = expected
+        .bytes()
+        .zip(supplied.bytes())
+        .fold(0, |differences, (a, b)| differences | (a ^ b));
+    !expected.is_empty()
+        && expected.len() == supplied.len()
+        && core::hint::black_box(differences) == 0
+}
+
+/// Adds a note.
+///
+/// # Errors
+///
+/// Answers 403 unless `api_key` is the server's `ACTIVITY_API_KEY`, and 400 if
+/// `created_at` is not a time. After a database error the note may still be saved
+/// once the connection returns, so the error names its record.
+#[server(prefix = "/api/activities", endpoint = "create")]
+pub async fn create_activity(api_key: String, activity: NewActivity) -> Result<(), ServerFnError> {
+    use surrealdb::types::{Datetime, RecordId, RecordIdKey, ToSql as _};
+
+    let expected = std::env::var("ACTIVITY_API_KEY").unwrap_or_default();
+    if expected.is_empty() {
+        tracing::error!("ACTIVITY_API_KEY is not set, so every new activity is refused");
+    }
+    if !key_accepted(&expected, &api_key) {
+        set_status(StatusCode::FORBIDDEN);
+        return Err(ServerFnError::new("The API key is missing or wrong"));
+    }
+
+    let time = &activity.created_at;
+    if !time.is_empty() && time.parse::<Datetime>().is_err() {
+        set_status(StatusCode::BAD_REQUEST);
+        return Err(ServerFnError::Args(
+            "created_at needs the form 2026-12-30T12:00:00Z".to_string(),
+        ));
+    }
+
+    // Chosen here, so that a retry can't save the note twice.
+    let id = RecordId::new("activity", RecordIdKey::rand());
+    let name = id.to_sql();
+    let row = ActivityRow {
+        id,
+        content: activity.content,
+        tags: activity.tags,
+        source: activity.source,
+        created_at: activity.created_at,
+    };
+    db::save_activities(&database(), vec![row])
+        .await
+        .map_err(|_| {
+            ServerFnError::new(format!(
+                "The database didn't answer. The note may still be saved, as {name}"
+            ))
+        })
+}
+
+#[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::types::Activity;
-    #[cfg(feature = "ssr")]
-    use surrealdb::Surreal;
-    #[cfg(feature = "ssr")]
-    use surrealdb::engine::any::Any;
-    #[cfg(feature = "ssr")]
-    use surrealdb::sql::Thing;
-    #[cfg(feature = "ssr")]
-    use tokio_test::block_on;
+    use crate::db::tests::database;
+    use surrealdb::types::RecordId;
 
-    // === Input Validation Tests ===
-
-    /// Verifies that `is_valid_slug` accepts valid slugs.
-    #[test]
-    fn test_is_valid_slug_accepts_valid() {
-        assert!(is_valid_slug("hello-world"));
-        assert!(is_valid_slug("my_post_123"));
-        assert!(is_valid_slug("PostTitle"));
-        assert!(is_valid_slug("a"));
-        assert!(is_valid_slug("123"));
-    }
-
-    /// Verifies that `is_valid_slug` rejects invalid slugs.
-    #[test]
-    fn test_is_valid_slug_rejects_invalid() {
-        assert!(!is_valid_slug(""));
-        assert!(!is_valid_slug("hello world")); // spaces
-        assert!(!is_valid_slug("hello\"world")); // quotes
-        assert!(!is_valid_slug("hello'world")); // single quotes
-        assert!(!is_valid_slug("hello;world")); // semicolon
-        assert!(!is_valid_slug("hello\nworld")); // newline
-        assert!(!is_valid_slug(&"a".repeat(201))); // too long
-    }
-
-    /// Verifies that `is_valid_tag` accepts valid tags.
-    #[test]
-    fn test_is_valid_tag_accepts_valid() {
-        assert!(is_valid_tag("rust"));
-        assert!(is_valid_tag("web-dev"));
-        assert!(is_valid_tag("programming_tips"));
-        assert!(is_valid_tag("machine learning")); // spaces allowed in tags
-    }
-
-    /// Verifies that `is_valid_tag` rejects invalid tags.
-    #[test]
-    fn test_is_valid_tag_rejects_invalid() {
-        assert!(!is_valid_tag(""));
-        assert!(!is_valid_tag("tag\"injection")); // quotes
-        assert!(!is_valid_tag("tag;drop")); // semicolon
-        assert!(!is_valid_tag("tag\ttab")); // tab
-        assert!(!is_valid_tag(&"a".repeat(101))); // too long
-    }
-
-    /// Verifies the default state of a `ContactRequest`.
-    #[test]
-    fn test_contact_request_default() {
-        let request = ContactRequest::default();
-        assert_eq!(request.name, "");
-        assert_eq!(request.email, "");
-        assert_eq!(request.subject, "");
-        assert_eq!(request.message, "");
-        assert_eq!(request.website, None);
-    }
-
-    /// Confirms that `ContactRequest` serializes and deserializes correctly.
-    #[test]
-    fn test_contact_request_serialization() {
-        let request = ContactRequest {
-            name: "Test Name".to_string(),
-            email: "test@example.com".to_string(),
-            subject: "Test Subject".to_string(),
-            message: "Test Message".to_string(),
+    fn message(text: &str) -> ContactRequest {
+        ContactRequest {
+            name: " Ada O'Hara ".to_string(),
+            email: " Ada@Example.com ".to_string(),
+            subject: "Hi".to_string(),
+            message: text.to_string(),
             website: None,
-        };
-
-        let serialized = serde_json::to_string(&request).unwrap();
-        let deserialized: ContactRequest = serde_json::from_str(&serialized).unwrap();
-
-        assert_eq!(request.name, deserialized.name);
-        assert_eq!(request.email, deserialized.email);
-        assert_eq!(request.subject, deserialized.subject);
-        assert_eq!(request.message, deserialized.message);
-    }
-    /// Validates the exponential backoff retry configuration for email sending.
-    #[cfg(feature = "ssr")]
-    #[test]
-    fn test_email_retry_config() {
-        use std::time::Duration;
-        use tokio_retry::strategy::ExponentialBackoff;
-
-        // Ensure the `contact` function signature is stable.
-        let _: fn(ContactRequest) -> _ = contact;
-
-        let retry_strategy = ExponentialBackoff::from_millis(200)
-            .max_delay(Duration::from_secs(10))
-            .take(3);
-        let delays: Vec<_> = retry_strategy.collect();
-
-        // Verify the number of retry attempts.
-        assert_eq!(delays.len(), 3);
-        // Check initial delay.
-        assert!(delays[0] >= Duration::from_millis(180) && delays[0] <= Duration::from_millis(220));
-    }
-
-    /// Verifies that all server function endpoints retain their correct signatures.
-    /// This ensures API contracts remain stable despite internal retry implementations.
-    #[test]
-    fn test_server_fn_signatures() {
-        let _: fn(Vec<String>) -> _ = select_posts;
-        let _: fn() -> _ = select_tags;
-        let _: fn(String) -> _ = select_post;
-        let _: fn(String) -> _ = increment_views;
-        let _: fn(ContactRequest) -> _ = contact;
-        let _: fn() -> _ = select_references;
-        let _: fn(String, Activity) -> _ = create_activity;
-        let _: fn(usize) -> _ = select_activities;
-    }
-    #[test]
-    /// Confirms the default values of the `Activity` struct.
-    fn test_activity_default() {
-        let activity = Activity::default();
-        assert_eq!(activity.content, "");
-        assert_eq!(activity.tags, Vec::<String>::new());
-        assert_eq!(activity.source, None);
-        assert_eq!(activity.created_at, "");
-    }
-    #[test]
-    /// Verifies `Activity` struct serialization and deserialization.
-    fn test_activity_serialization() {
-        let activity = Activity {
-            content: "Test activity".to_string(),
-            tags: vec!["test".to_string(), "rust".to_string()],
-            source: Some("https://example.com".to_string()),
-            created_at: "2023-01-01T00:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let serialized = serde_json::to_string(&activity).unwrap();
-        let deserialized: Activity = serde_json::from_str(&serialized).unwrap();
-
-        assert_eq!(activity.content, deserialized.content);
-        assert_eq!(activity.tags, deserialized.tags);
-        assert_eq!(activity.source, deserialized.source);
-        assert_eq!(activity.created_at, deserialized.created_at);
-    }
-    #[test]
-    /// Verifies the `Pagination` struct initializes correctly.
-    fn test_pagination_struct() {
-        let pagination = Pagination { page: 1 };
-        assert_eq!(pagination.page, 1);
-    }
-    #[cfg(feature = "ssr")]
-    #[test]
-    /// Tests the `create_activity` function's existence and serialization capabilities.
-    fn test_create_activity_basics() {
-        block_on(async {
-            let _: fn(String, Activity) -> _ = create_activity; // Check signature
-
-            let activity = Activity {
-                content: "Test activity content".to_string(),
-                tags: vec!["test".to_string()],
-                source: Some("https://test.com".to_string()),
-                ..Default::default()
-            };
-            let serialized = serde_json::to_string(&activity).unwrap();
-            assert!(!serialized.is_empty());
-            assert!(serialized.contains("Test activity content"));
-        });
-    }
-    #[cfg(feature = "ssr")]
-    #[test]
-    /// Tests `select_activities` function's existence and pagination logic.
-    fn test_select_activities_pagination_logic() {
-        block_on(async {
-            let _: fn(usize) -> _ = select_activities; // Check signature
-
-            let page = 0;
-            let activities_per_page = 10;
-            let start = page * activities_per_page;
-            assert_eq!(start, 0);
-
-            let page = 1;
-            let start = page * activities_per_page;
-            assert_eq!(start, 10);
-        });
-    }
-    #[test]
-    /// Verifies `Activity` struct's compatibility with expected JSON structure.
-    fn test_activity_json_compatibility() {
-        let activity_json = serde_json::json!({
-            "content": "This is a test activity",
-            "tags": ["test", "rust"],
-            "source": "https://example.com"
-        });
-        let activity: Activity = serde_json::from_value(activity_json).unwrap();
-
-        assert_eq!(activity.content, "This is a test activity");
-        assert_eq!(activity.tags, vec!["test", "rust"]);
-        assert_eq!(activity.source, Some("https://example.com".to_string()));
-    }
-    #[test]
-    /// Tests various valid activity creation scenarios, including empty tags and multiple tags.
-    fn test_activity_creation_scenarios() {
-        let test_cases = vec![
-            Activity {
-                content: "Valid activity".to_string(),
-                tags: vec!["test".to_string()],
-                source: Some("https://example.com".to_string()),
-                created_at: "2023-01-01T00:00:00Z".to_string(),
-                ..Default::default()
-            },
-            Activity {
-                content: "Activity with no tags".to_string(),
-                tags: vec![],
-                source: None,
-                created_at: "2023-01-01T00:00:00Z".to_string(),
-                ..Default::default()
-            },
-            Activity {
-                content: "Multi-tag activity".to_string(),
-                tags: vec!["rust".to_string(), "web".to_string(), "blog".to_string()],
-                source: Some("https://blog.example.com".to_string()),
-                created_at: "2023-01-01T00:00:00Z".to_string(),
-                ..Default::default()
-            },
-        ];
-
-        for activity in test_cases {
-            let serialized = serde_json::to_string(&activity).unwrap();
-            let deserialized: Activity = serde_json::from_str(&serialized).unwrap();
-            assert_eq!(activity, deserialized);
         }
     }
+
     #[test]
-    /// Confirms that pagination parameters are handled correctly.
-    fn test_activity_pagination_params() {
-        let test_pages = vec![0, 1, 5, 10];
-        for page in test_pages {
-            let start = page * ACTIVITIES_PER_PAGE;
-            assert!(start >= ACTIVITIES_PER_PAGE * page);
-        }
-    }
-    #[test]
-    /// Verifies the integrity of activity server function signatures.
-    fn test_activity_endpoint_signatures() {
-        let _: fn(String, Activity) -> _ = create_activity;
-        let _: fn(usize) -> _ = select_activities;
-    }
-    #[test]
-    /// Tests error handling for invalid activity data deserialization.
-    fn test_activity_error_deserialization() {
-        let invalid_activity_json = serde_json::json!({
-            "content": 123,
-            "tags": "not-an-array",
-            "source": null
-        });
-        let result: Result<Activity, _> = serde_json::from_value(invalid_activity_json);
-        assert!(
-            result.is_err(),
-            "Invalid activity data should fail deserialization"
+    fn a_message_arrives_as_it_was_typed() {
+        let letter =
+            Letter::new(&message("I'm <b>here</b>:\r\n\thttps://example.com/?a&b")).unwrap();
+        assert_eq!(
+            letter.text(),
+            "From: Ada O'Hara (Ada@Example.com)\n\n\
+             I'm <b>here</b>:\n\thttps://example.com/?a&b\n"
         );
     }
-    #[cfg(feature = "ssr")]
-    #[test]
-    /// Confirms activity server functions are registered and have expected signatures.
-    fn test_activity_server_fn_registration() {
-        block_on(async {
-            let _: fn(String, Activity) -> _ = create_activity;
-        });
-    }
-    #[test]
-    /// Tests the port calculation logic used in integration tests.
-    fn test_port_calculation() {
-        let base_port = 3007;
-        let test_port = 3030;
-        let expected_db_port = 8000 + (test_port - base_port);
-        assert_eq!(expected_db_port, 8023);
 
-        let min_port = 3007;
-        let min_db_port = 8000 + (min_port - base_port);
-        assert_eq!(min_db_port, 8000);
-    }
     #[test]
-    /// Verifies the expected JSON response format for activities.
-    fn test_activity_json_response_format() {
-        let activity_response = serde_json::json!([
-            {
-                "content": "This is a test activity",
-                "tags": ["test", "rust"],
-                "source": "https://example.com",
-                "created_at": "2023-01-01T00:00:00Z"
+    fn unacceptable_fields_are_named() {
+        let problem = |change: fn(&mut ContactRequest)| {
+            let mut data = message("Hi");
+            change(&mut data);
+            Letter::new(&data).unwrap_err()
+        };
+        assert!(problem(|data| data.name = " \r\n ".into()).starts_with("Name is empty"));
+        assert!(problem(|data| data.subject = "a\nb".into()).starts_with("Subject contains"));
+        assert!(problem(|data| data.message = "\u{1b}[31m".into()).starts_with("Message contains"));
+        assert!(problem(|data| data.message = "x".repeat(5001)).contains("5000"));
+        // Characters, not bytes, and a line break is one of them.
+        assert!(Letter::new(&message(&"é\r\n".repeat(2500))).is_ok());
+    }
+
+    #[test]
+    fn only_addresses_that_mail_can_reach_are_accepted() {
+        let accepted = |address: &str| {
+            let mut data = message("Hi");
+            data.email = address.to_string();
+            Letter::new(&data).is_ok()
+        };
+        for address in ["user+tag@sub.example.com", "  User@Example.COM  "] {
+            assert!(accepted(address), "{address}");
+        }
+        for address in [
+            "",
+            "no",
+            "user@",
+            "@example.com",
+            "user@@example.com",
+            "user@domain",
+            "user@.com",
+            "user.@example.com",
+            "a..b@example.com",
+            "user<script>@example.com",
+            "a@example.com\nBcc: b@example.com",
+            "jos\u{e9}@example.com",
+        ] {
+            assert!(!accepted(address), "{address:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_configured_key_is_accepted() {
+        assert!(key_accepted("secret", "secret"));
+        for supplied in ["", "secre", "secrets", "Secret"] {
+            assert!(!key_accepted("secret", supplied), "{supplied}");
+        }
+        assert!(!key_accepted("", ""), "an unset key must not open the door");
+    }
+
+    fn activity(id: &str, content: &str, created_at: &str) -> ActivityRow {
+        ActivityRow {
+            id: RecordId::new("activity", id),
+            content: content.to_string(),
+            tags: vec![],
+            source: None,
+            created_at: created_at.to_string().into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn activities_round_trip_unchanged() {
+        let db = database().await;
+        let long = "x".repeat(10_000);
+        for (i, (content, tags, source)) in [
+            ("plain", vec![], None),
+            (
+                "",
+                vec!["rust", "web"],
+                Some("https://example.com/?a=1&b=2"),
+            ),
+            (
+                "'quotes' \"and\" ; DROP -- <b>&",
+                vec!["日本語"],
+                Some("not a url"),
+            ),
+            ("áéí 🚀", vec!["español", ""], Some("")),
+            (long.as_str(), vec!["long"], None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let expected = ActivityRow {
+                tags: tags.into_iter().map(String::from).collect(),
+                source: source.map(String::from),
+                ..activity(&format!("a{i}"), content, "2023-01-01T12:00:00Z")
+            };
+            // Twice, as after a lost answer.
+            for _ in 0..2 {
+                db::save_activities(&db, vec![expected.clone()])
+                    .await
+                    .unwrap();
             }
-        ]);
-        let activities: Vec<Activity> = serde_json::from_value(activity_response).unwrap();
-        assert_eq!(activities.len(), 1);
-        assert_eq!(activities[0].content, "This is a test activity");
-        assert_eq!(activities[0].tags, vec!["test", "rust"]);
-        assert_eq!(
-            activities[0].source,
-            Some("https://example.com".to_string())
-        );
+            let stored: Option<ActivityRow> =
+                db.select(("activity", format!("a{i}"))).await.unwrap();
+            assert_eq!(stored, Some(expected));
+        }
     }
+
+    #[tokio::test]
+    async fn an_activity_without_a_time_is_from_now() {
+        let db = database().await;
+        db::save_activities(&db, vec![activity("a", "Hi", "")])
+            .await
+            .unwrap();
+        let page = query_activities_page(&db, 0).await.unwrap();
+        assert!(page[0].created_at.starts_with("20"), "{page:?}");
+    }
+
+    #[tokio::test]
+    async fn activities_the_database_refuses_are_an_error() {
+        let db = database().await;
+        let refused = db::save_activities(&db, vec![activity("a", "Hi", "yesterday")]).await;
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    async fn saving_again_changes_nothing() {
+        let db = database().await;
+        for content in ["first", "second"] {
+            let row = activity("a", content, "2023-01-01T12:00:00Z");
+            db::save_activities(&db, vec![row]).await.unwrap();
+        }
+        let page = query_activities_page(&db, 0).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].content, "first");
+    }
+
     #[test]
-    /// Tests the URL construction logic for activity endpoints.
-    fn test_activity_endpoint_url_construction() {
-        let base_url = "http://127.0.0.1:3030";
-        let page = 0;
-
-        let create_url = format!("{}/api/activities/create", base_url);
-        let fetch_url = format!("{}/api/activities?page={page}", base_url);
-
-        assert_eq!(create_url, "http://127.0.0.1:3030/api/activities/create");
-        assert_eq!(fetch_url, "http://127.0.0.1:3030/api/activities?page=0");
-
-        for page in 0..=5 {
-            let url = format!("{}/api/activities?page={page}", base_url);
-            assert!(url.contains(&format!("page={page}")));
+    fn github_repo_ignores_case_and_everything_after_the_name() {
+        for url in [
+            "https://github.com/Ada/Engine",
+            "http://www.github.com/ada/engine.git",
+            " https://github.com/ada/engine/pull/7?x=1 ",
+            "https://github.com/ada/engine#readme",
+        ] {
+            assert_eq!(
+                github_repo(url).as_deref(),
+                Some("https://github.com/ada/engine"),
+                "{url}"
+            );
+        }
+        for url in [
+            "",
+            "https://github.com/ada",
+            "https://example.com/github.com/ada/engine",
+            "https://github.com.example.com/ada/engine",
+        ] {
+            assert_eq!(github_repo(url), None, "{url}");
         }
     }
-    #[test]
-    /// Verifies expected HTTP status codes for activity-related operations.
-    fn test_activity_status_code_expectations() {
-        use http::StatusCode;
 
-        assert_eq!(StatusCode::CREATED, 201);
-        assert_eq!(StatusCode::OK, 200);
-
-        assert!(StatusCode::CREATED.is_success());
-        assert!(StatusCode::OK.is_success());
-        assert!(!StatusCode::BAD_REQUEST.is_success());
-    }
-
-    // === Activity Integration Tests (Mock Database) ===
-
-    /// Sets up a mock SurrealDB instance for testing.
-    async fn setup_mock_db() -> Surreal<Any> {
-        let db: Surreal<Any> = Surreal::init();
-        db.connect("memory").await.unwrap();
-        db.use_ns("test").use_db("test").await.unwrap();
-        db
-    }
-
-    /// Helper to create an activity in the mock database.
-    async fn create_activity_in_db(
-        db: &Surreal<Any>,
-        activity: Activity,
-    ) -> Result<(), ServerFnError> {
-        // Use SurrealDB's native API for creating records
-        let _: Option<Activity> = if let Some(id) = activity.id.clone() {
-            // Convert Thing to RecordId
-            // Note: We need to remove the id field from content since we're specifying it in the create call
-            let mut content_activity = activity.clone();
-            content_activity.id = None;
-
-            // Use the SurrealDB RecordId directly with explicit type annotation
-            // Convert Thing to RecordId by extracting table and id
-            let table: &str = &id.tb;
-            let id_str = id.id.to_string();
-            let record_id = RecordId::from((table, id_str.as_str()));
-            db.create::<Option<Activity>>(record_id)
-                .content(content_activity)
-                .await
-                .map_err(|e| {
-                    ServerFnError::<NoCustomError>::ServerError(format!("Create error: {e}"))
-                })?
-        } else {
-            db.create::<Option<Activity>>("activity")
-                .content(activity)
-                .await
-                .map_err(|e| {
-                    ServerFnError::<NoCustomError>::ServerError(format!("Create error: {e}"))
-                })?
-        };
-        Ok(())
-    }
-
-    /// Helper to select activities from the mock database.
-    async fn select_activities_from_db(
-        db: &Surreal<Any>,
-        page: usize,
-    ) -> Result<Vec<Activity>, ServerFnError> {
-        // Use SurrealDB's native API for selecting records
-        let start = page * ACTIVITIES_PER_PAGE;
-        let activities: Vec<Activity> = db
-            .query("SELECT * FROM activity ORDER BY created_at DESC LIMIT $limit START $start")
-            .bind(("limit", ACTIVITIES_PER_PAGE))
-            .bind(("start", start))
-            .await
-            .map_err(|e| ServerFnError::<NoCustomError>::ServerError(format!("Query error: {e}")))?
-            .take(0)
-            .map_err(|e| {
-                ServerFnError::<NoCustomError>::ServerError(format!("Query result error: {e}"))
-            })?;
-        Ok(activities)
-    }
-
-    /// Helper to fetch a specific activity by its ID from the mock database.
-    async fn fetch_activity_by_id_from_db(db: &Surreal<Any>, id: &str) -> Option<Activity> {
-        // Use SurrealDB's native API - it handles special characters properly
-        (db.select::<Option<Activity>>(("activity", id)).await).unwrap_or_default()
-    }
-
-    /// Tests basic activity creation with a mock database.
     #[tokio::test]
-    async fn test_create_activity_mock_db() {
-        let db = setup_mock_db().await;
-        let activity = Activity {
-            id: Some(Thing::from(("activity", "test_id"))),
-            content: "This is a test activity".to_string(),
-            created_at: "2023-01-01T12:00:00Z".to_string(),
-            ..Default::default()
-        };
+    async fn projects_list_only_their_own_latest_activities() {
+        let db = database().await;
+        db.query(
+            "LET $project = { title: 'P', description: 'D', tags: [], tech_stack: [],
+                 teck_stack_percentage: [], is_published: true };
+             CREATE reference CONTENT $project + { url: 'https://github.com/Ada/Engine/' };
+             CREATE reference CONTENT $project + { url: 'https://github.com/ada/quiet' };
+             CREATE reference CONTENT $project + { url: 'https://github.com/ada/hidden',
+                 is_published: false };
+             CREATE reference CONTENT $project + { url: 'https://example.com' };",
+        )
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        let rows = [
+            Some("https://github.com/ada/engine"),
+            Some("https://github.com/ada/engine/pull/1"),
+            Some("https://github.com/Ada/engine?tab=readme"),
+            Some("https://github.com/ada/engine/pull/3"),
+            Some("https://github.com/ada/engine-two/pull/4"),
+            Some("https://github.com/ada/hidden/pull/5"),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, source)| ActivityRow {
+            source: source.map(String::from),
+            ..activity(
+                &format!("a{i}"),
+                &i.to_string(),
+                &format!("2023-01-0{}T00:00:00Z", i + 1),
+            )
+        })
+        .collect();
+        db::save_activities(&db, rows).await.unwrap();
 
-        let result = create_activity_in_db(&db, activity).await;
-        assert!(result.is_ok(), "create_activity failed: {:?}", result.err());
-
-        let created_activity = fetch_activity_by_id_from_db(&db, "test_id")
-            .await
-            .expect("activity:test_id should exist");
-        assert_eq!(created_activity.content, "This is a test activity");
-    }
-
-    /// Tests activity creation with tags.
-    #[tokio::test]
-    async fn test_create_activity_with_tags_mock_db() {
-        let db = setup_mock_db().await;
-        let activity = Activity {
-            id: Some(Thing::from(("activity", "tagged_activity"))),
-            content: "Activity with tags".to_string(),
-            tags: vec!["rust".to_string(), "testing".to_string(), "tdd".to_string()],
-            created_at: "2023-01-01T12:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let result = create_activity_in_db(&db, activity).await;
-        assert!(result.is_ok(), "create_activity failed: {:?}", result.err());
-
-        let created = fetch_activity_by_id_from_db(&db, "tagged_activity")
-            .await
-            .expect("activity:tagged_activity missing");
-        assert_eq!(created.content, "Activity with tags");
-        assert_eq!(created.tags, vec!["rust", "testing", "tdd"]);
-    }
-
-    /// Tests activity creation with a source URL.
-    #[tokio::test]
-    async fn test_create_activity_with_source_mock_db() {
-        let db = setup_mock_db().await;
-        let activity = Activity {
-            id: Some(Thing::from(("activity", "sourced_activity"))),
-            content: "Activity with source".to_string(),
-            source: Some("https://github.com/rust-lang/rust".to_string()),
-            created_at: "2023-01-01T12:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let result = create_activity_in_db(&db, activity).await;
-        assert!(result.is_ok());
-
-        let created = fetch_activity_by_id_from_db(&db, "sourced_activity")
-            .await
-            .expect("activity:sourced_activity missing");
-        assert_eq!(created.content, "Activity with source");
+        let by_url = query_project_activities(&db).await.unwrap();
+        let contents: Vec<(&str, Vec<&str>)> = by_url
+            .iter()
+            .map(|(url, rows)| {
+                (
+                    url.as_str(),
+                    rows.iter().map(|a| a.content.as_str()).collect(),
+                )
+            })
+            .collect();
         assert_eq!(
-            created.source,
-            Some("https://github.com/rust-lang/rust".to_string())
+            contents,
+            [("https://github.com/Ada/Engine/", vec!["3", "2", "1"])]
         );
     }
 
-    /// Tests activity creation with empty content.
     #[tokio::test]
-    async fn test_create_activity_empty_content_mock_db() {
-        let db = setup_mock_db().await;
-        let activity = Activity {
-            id: Some(Thing::from(("activity", "empty_content"))),
-            content: "".to_string(),
-            created_at: "2023-01-01T12:00:00Z".to_string(),
-            ..Default::default()
-        };
+    async fn activity_pages_are_newest_first() {
+        let db = database().await;
+        assert!(query_activities_page(&db, 0).await.unwrap().is_empty());
 
-        let result = create_activity_in_db(&db, activity).await;
-        assert!(result.is_ok());
+        let total = ACTIVITIES_PER_PAGE + 3;
+        let rows = (0..total)
+            .map(|i| {
+                activity(
+                    &format!("a{i}"),
+                    &i.to_string(),
+                    &format!("2023-01-01T12:{i:02}:00Z"),
+                )
+            })
+            .collect();
+        db::save_activities(&db, rows).await.unwrap();
 
-        let created = fetch_activity_by_id_from_db(&db, "empty_content")
-            .await
-            .expect("activity:empty_content missing");
-        assert_eq!(created.content, "");
-    }
-
-    /// Tests activity creation with long content.
-    #[tokio::test]
-    async fn test_create_activity_long_content_mock_db() {
-        let db = setup_mock_db().await;
-        let activity = Activity {
-            id: Some(Thing::from(("activity", "long_content"))),
-            content: "a".repeat(10000),
-            created_at: "2023-01-01T12:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let result = create_activity_in_db(&db, activity).await;
-        assert!(result.is_ok());
-
-        let fetched = fetch_activity_by_id_from_db(&db, "long_content")
-            .await
-            .expect("activity:long_content missing");
-        assert_eq!(fetched.content.len(), 10000);
-        assert!(fetched.content.chars().all(|c| c == 'a'));
-    }
-
-    /// Tests activity creation with special characters in content and tags.
-    #[tokio::test]
-    async fn test_create_activity_special_chars_mock_db() {
-        let db = setup_mock_db().await;
-        let special_content = "Special chars: áéíóú ñ ¿¡ 🚀 \n\t\r\"'\\";
-        let activity = Activity {
-            id: Some(Thing::from(("activity", "special_chars"))),
-            content: special_content.to_string(),
-            tags: vec!["español".to_string(), "unicode".to_string()],
-            created_at: "2023-01-01T12:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let result = create_activity_in_db(&db, activity).await;
-        assert!(result.is_ok());
-
-        let created = fetch_activity_by_id_from_db(&db, "special_chars")
-            .await
-            .expect("activity:special_chars missing");
-        assert_eq!(created.content, special_content);
-        assert_eq!(
-            created.tags,
-            vec!["español".to_string(), "unicode".to_string()]
-        );
-    }
-
-    /// Tests activity creation with Unicode tags.
-    #[tokio::test]
-    async fn test_create_activity_unicode_tags_mock_db() {
-        let db = setup_mock_db().await;
-        let activity = Activity {
-            id: Some(Thing::from(("activity", "unicode_tags"))),
-            content: "Unicode tags test".to_string(),
-            tags: vec![
-                "中文".to_string(),
-                "日本語".to_string(),
-                "한국어".to_string(),
-            ],
-            created_at: "2023-01-01T12:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let result = create_activity_in_db(&db, activity).await;
-        assert!(result.is_ok());
-
-        let created = fetch_activity_by_id_from_db(&db, "unicode_tags")
-            .await
-            .expect("activity:unicode_tags missing");
-        assert_eq!(
-            created.tags,
-            vec![
-                "中文".to_string(),
-                "日本語".to_string(),
-                "한국어".to_string()
-            ]
-        );
-    }
-
-    /// Tests activity creation with an empty tag list.
-    #[tokio::test]
-    async fn test_create_activity_empty_tags_mock_db() {
-        let db = setup_mock_db().await;
-        let activity = Activity {
-            id: Some(Thing::from(("activity", "empty_tags"))),
-            content: "Empty tags test".to_string(),
-            tags: Vec::new(),
-            created_at: "2023-01-01T12:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let result = create_activity_in_db(&db, activity).await;
-        assert!(result.is_ok());
-
-        let created_activity = fetch_activity_by_id_from_db(&db, "empty_tags")
-            .await
-            .expect("activity:empty_tags missing");
-        assert!(created_activity.tags.is_empty());
-    }
-
-    /// Tests activity creation with an invalid URL as a source.
-    #[tokio::test]
-    async fn test_create_activity_invalid_source_url_mock_db() {
-        let db = setup_mock_db().await;
-        let activity = Activity {
-            id: Some(Thing::from(("activity", "invalid_url"))),
-            content: "Invalid URL test".to_string(),
-            source: Some("not-a-valid-url".to_string()),
-            created_at: "2023-01-01T12:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let result = create_activity_in_db(&db, activity).await;
-        assert!(result.is_ok());
-
-        let created = fetch_activity_by_id_from_db(&db, "invalid_url")
-            .await
-            .expect("activity:invalid_url missing");
-        assert_eq!(created.source, Some("not-a-valid-url".to_string()));
-    }
-
-    /// Tests creation of multiple activities.
-    #[tokio::test]
-    async fn test_create_multiple_activities_mock_db() {
-        let db = setup_mock_db().await;
-        let activities = vec![
-            Activity {
-                id: Some(Thing::from(("activity", "multi_1"))),
-                content: "First activity".to_string(),
-                created_at: "2023-01-01T12:00:00Z".to_string(),
-                ..Default::default()
-            },
-            Activity {
-                id: Some(Thing::from(("activity", "multi_2"))),
-                content: "Second activity".to_string(),
-                tags: vec!["test".to_string()],
-                created_at: "2023-01-01T12:01:00Z".to_string(),
-                ..Default::default()
-            },
-            Activity {
-                id: Some(Thing::from(("activity", "multi_3"))),
-                content: "Third activity".to_string(),
-                source: Some("https://example.com".to_string()),
-                created_at: "2023-01-01T12:02:00Z".to_string(),
-                ..Default::default()
-            },
-        ];
-
-        for activity in activities {
-            let result = create_activity_in_db(&db, activity).await;
-            assert!(result.is_ok());
+        let mut seen = Vec::new();
+        for (page, expected_len) in [(0, ACTIVITIES_PER_PAGE), (1, 3), (2, 0), (usize::MAX, 0)] {
+            let rows = query_activities_page(&db, page).await.unwrap();
+            assert_eq!(rows.len(), expected_len, "page {page}");
+            seen.extend(rows.into_iter().map(|a| a.content));
         }
-
-        for i in 1..=3 {
-            let key = format!("multi_{i}");
-            let created_activity = fetch_activity_by_id_from_db(&db, &key).await;
-            assert!(created_activity.is_some());
-        }
-    }
-
-    // === Activity Selection Tests ===
-
-    /// Tests basic activity selection from a mock database.
-    #[tokio::test]
-    async fn test_select_activities_basic_mock_db() {
-        let db = setup_mock_db().await;
-        for i in 0..5 {
-            let activity = Activity {
-                id: Some(Thing::from(("activity", format!("test_id_{i}").as_str()))),
-                content: format!("Activity {i}"),
-                created_at: format!("2023-01-01T12:00:0{i}Z"),
-                ..Default::default()
-            };
-            create_activity_in_db(&db, activity).await.unwrap();
-        }
-
-        let activities = select_activities_from_db(&db, 0).await.unwrap();
-        assert_eq!(activities.len(), 5);
-        assert_eq!(activities[0].content, "Activity 4"); // Newest first
-    }
-
-    /// Tests activity selection with pagination using a mock database.
-    #[tokio::test]
-    async fn test_select_activities_pagination_mock_db() {
-        let db = setup_mock_db().await;
-        for i in 0..25 {
-            let activity = Activity {
-                id: Some(Thing::from(("activity", format!("page_test_{i}").as_str()))),
-                content: format!("Page test activity {i}"),
-                created_at: format!("2023-01-01T12:{i:02}:00Z"),
-                ..Default::default()
-            };
-            create_activity_in_db(&db, activity).await.unwrap();
-        }
-
-        let page1 = select_activities_from_db(&db, 0).await.unwrap();
-        assert_eq!(page1.len(), 10);
-        assert_eq!(page1[0].content, "Page test activity 24");
-
-        let page2 = select_activities_from_db(&db, 1).await.unwrap();
-        assert_eq!(page2.len(), 10);
-        assert_eq!(page2[0].content, "Page test activity 14");
-
-        let page3 = select_activities_from_db(&db, 2).await.unwrap();
-        assert_eq!(page3.len(), 5);
-        assert_eq!(page3[0].content, "Page test activity 4");
-
-        let page4 = select_activities_from_db(&db, 3).await.unwrap();
-        assert_eq!(page4.len(), 0);
-    }
-
-    /// Verifies activity ordering by `created_at` in descending order.
-    #[tokio::test]
-    async fn test_select_activities_ordering_mock_db() {
-        let db = setup_mock_db().await;
-        let activities_data = vec![
-            ("2023-01-01T10:00:00Z", "Oldest activity"),
-            ("2023-01-01T11:00:00Z", "Middle activity"),
-            ("2023-01-01T12:00:00Z", "Newest activity"),
-        ];
-
-        for (timestamp, content) in activities_data {
-            let activity = Activity {
-                id: Some(Thing::from((
-                    "activity",
-                    content.replace(" ", "_").to_lowercase().as_str(),
-                ))),
-                content: content.to_string(),
-                created_at: timestamp.to_string(),
-                ..Default::default()
-            };
-            create_activity_in_db(&db, activity).await.unwrap();
-        }
-
-        let activities = select_activities_from_db(&db, 0).await.unwrap();
-        assert_eq!(activities.len(), 3);
-        assert_eq!(activities[0].content, "Newest activity");
-        assert_eq!(activities[1].content, "Middle activity");
-        assert_eq!(activities[2].content, "Oldest activity");
-    }
-
-    /// Tests activity selection when multiple activities share the same timestamp.
-    #[tokio::test]
-    async fn test_select_activities_same_timestamp_mock_db() {
-        let db = setup_mock_db().await;
-        let same_timestamp = "2023-01-01T12:00:00Z";
-        let activities_data = vec![
-            ("same_time_1", "First same time"),
-            ("same_time_2", "Second same time"),
-            ("same_time_3", "Third same time"),
-        ];
-
-        for (id, content) in activities_data {
-            let activity = Activity {
-                id: Some(Thing::from(("activity", id))),
-                content: content.to_string(),
-                created_at: same_timestamp.to_string(),
-                ..Default::default()
-            };
-            create_activity_in_db(&db, activity).await.unwrap();
-        }
-
-        let activities = select_activities_from_db(&db, 0).await.unwrap();
-        assert_eq!(activities.len(), 3);
-        for activity in &activities {
-            assert_eq!(activity.created_at, same_timestamp);
-        }
-    }
-
-    /// Verifies various content types (empty, long, unicode, special chars) are preserved during selection.
-    #[tokio::test]
-    async fn test_select_activities_various_content_mock_db() {
-        let db = setup_mock_db().await;
-        let activities_data = vec![
-            ("empty_content", "".to_string()),
-            ("short_content", "Hi".to_string()),
-            (
-                "medium_content",
-                "This is a medium length activity content".to_string(),
-            ),
-            ("long_content", "a".repeat(1000)),
-            (
-                "unicode_content",
-                "Unicode: áéíóú ñ ¿¡ 🚀 中文 日本語 한국어".to_string(),
-            ),
-            (
-                "special_chars",
-                "Special: !@#$%^&*()_+-=[]{};':\",./<>?`~".to_string(),
-            ),
-            (
-                "whitespace",
-                "  Multiple   spaces   and\ttabs\nnewlines  ".to_string(),
-            ),
-        ];
-
-        for (id, content) in activities_data {
-            let activity = Activity {
-                id: Some(Thing::from(("activity", id))),
-                content,
-                created_at: "2023-01-01T12:00:00Z".to_string(),
-                ..Default::default()
-            };
-            create_activity_in_db(&db, activity).await.unwrap();
-        }
-
-        let activities = select_activities_from_db(&db, 0).await.unwrap();
-        assert_eq!(activities.len(), 7);
-        let contents: Vec<&str> = activities.iter().map(|a| a.content.as_str()).collect();
-        assert!(contents.contains(&""));
-        assert!(contents.contains(&"Hi"));
-        assert!(contents.contains(&"This is a medium length activity content"));
-        let repeated = "a".repeat(1000);
-        assert!(contents.contains(&repeated.as_str()));
-        assert!(contents.contains(&"Unicode: áéíóú ñ ¿¡ 🚀 中文 日本語 한국어"));
-        assert!(contents.contains(&"Special: !@#$%^&*()_+-=[]{};':\",./<>?`~"));
-        assert!(contents.contains(&"  Multiple   spaces   and\ttabs\nnewlines  "));
-    }
-
-    /// Tests activity selection with various tags and sources.
-    #[tokio::test]
-    async fn test_select_activities_tags_and_sources_mock_db() {
-        let db = setup_mock_db().await;
-        let activities_data = vec![
-            Activity {
-                id: Some(Thing::from(("activity", "tagged_1"))),
-                content: "Activity with tags".to_string(),
-                tags: vec!["rust".to_string(), "web".to_string()],
-                source: None,
-                created_at: "2023-01-01T12:00:00Z".to_string(),
-            },
-            Activity {
-                id: Some(Thing::from(("activity", "sourced_1"))),
-                content: "Activity with source".to_string(),
-                tags: Vec::new(),
-                source: Some("https://github.com".to_string()),
-                created_at: "2023-01-01T12:01:00Z".to_string(),
-            },
-            Activity {
-                id: Some(Thing::from(("activity", "both_1"))),
-                content: "Activity with both".to_string(),
-                tags: vec!["fullstack".to_string()],
-                source: Some("https://example.com".to_string()),
-                created_at: "2023-01-01T12:02:00Z".to_string(),
-            },
-            Activity {
-                id: Some(Thing::from(("activity", "neither_1"))),
-                content: "Activity with neither".to_string(),
-                tags: Vec::new(),
-                source: None,
-                created_at: "2023-01-01T12:03:00Z".to_string(),
-            },
-        ];
-
-        for activity in activities_data {
-            create_activity_in_db(&db, activity).await.unwrap();
-        }
-
-        let activities = select_activities_from_db(&db, 0).await.unwrap();
-        assert_eq!(activities.len(), 4);
-        for activity in &activities {
-            let id = activity.id.as_ref().expect("Activity ID should be present");
-            let id_part = id.id.to_string();
-            match id_part.as_str() {
-                "tagged_1" => {
-                    assert_eq!(activity.tags, vec!["rust".to_string(), "web".to_string()]);
-                    assert!(activity.source.is_none());
-                }
-                "sourced_1" => {
-                    assert!(activity.tags.is_empty());
-                    assert_eq!(activity.source, Some("https://github.com".to_string()));
-                }
-                "both_1" => {
-                    assert_eq!(activity.tags, vec!["fullstack".to_string()]);
-                    assert_eq!(activity.source, Some("https://example.com".to_string()));
-                }
-                "neither_1" => {
-                    assert!(activity.tags.is_empty());
-                    assert!(activity.source.is_none());
-                }
-                _ => panic!("Unexpected activity ID: {}", id_part),
-            }
-        }
-    }
-
-    /// Tests activity selection from an empty database.
-    #[tokio::test]
-    async fn test_select_activities_empty_db() {
-        let db = setup_mock_db().await;
-        let activities = select_activities_from_db(&db, 0).await.unwrap();
-        assert_eq!(activities.len(), 0);
-
-        let activities_page2 = select_activities_from_db(&db, 1).await.unwrap();
-        assert_eq!(activities_page2.len(), 0);
-    }
-
-    /// Tests activity selection with a page number exceeding available data.
-    #[tokio::test]
-    async fn test_select_activities_large_page_mock_db() {
-        let db = setup_mock_db().await;
-        for i in 0..5 {
-            let activity = Activity {
-                id: Some(Thing::from((
-                    "activity",
-                    format!("large_page_{i}").as_str(),
-                ))),
-                content: format!("Activity {i}"),
-                created_at: format!("2023-01-01T12:00:0{i}Z"),
-                ..Default::default()
-            };
-            create_activity_in_db(&db, activity).await.unwrap();
-        }
-
-        let activities = select_activities_from_db(&db, 1000).await.unwrap();
-        assert_eq!(activities.len(), 0);
+        let newest_first: Vec<String> = (0..total).rev().map(|i| i.to_string()).collect();
+        assert_eq!(seen, newest_first);
     }
 }

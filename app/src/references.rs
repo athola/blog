@@ -1,98 +1,95 @@
-//! This module defines the `references` component, which renders a portfolio
-//! or list of project references.
-//!
-//! It fetches project data (title, description, tech stack) from the API and
-//! displays each project with its technical details and skill percentages.
+//! Projects: what each one is, its languages, and its latest activity.
 
-use crate::api::select_references;
 use leptos::{
-    html::{div, h1, h3, p, section, span},
+    html::{article, div, h2, h3, p, span},
     prelude::*,
 };
+use leptos_meta::{Title, TitleProps};
 
-/// Renders the references page, displaying a portfolio of projects.
-///
-/// This component fetches project data via the `references` resource,
-/// which calls the `select_references` server function. It then iterates
-/// through these projects, rendering each with its title, description,
-/// and a visual representation of its tech stack.
+use crate::api::select_project_activities;
+use crate::components::{date, figure, load_failed, page_head, when_loaded};
+use crate::lists;
+use crate::notes::outbound;
+use crate::types::{Activity, Reference};
+
+/// Renders the /references route.
 pub fn component() -> impl IntoView {
-    // Resource to fetch project references from the server.
-    // #[expect(clippy::redundant_closure_call)] // This clippy warning is suppressed because of the way Leptos Resources are typically defined.
-    let references = Resource::new_blocking(
-        || (),
-        move |()| async move { select_references().await.unwrap_or_default() },
-    );
+    let projects = lists::projects();
+    let activities = Resource::new_blocking(|| (), |()| select_project_activities());
 
-    div().class("container py-12 px-4 mx-auto").child((
-        section().id("about").class("mx-auto mb-16 max-w-4xl text-center").child((
-            h1().class("mb-8 text-5xl font-bold md:text-7xl text-[#ffef5c]").child("Project References"),
-            p().class("mb-8 text-lg text-gray-300 md:text-xl").child("Explore my portfolio of successful projects. I enjoy solving network and OS problems with high performance solutions."),
-        )),
-        section().id("projects").class("mx-auto max-w-5xl").child(
-            div().class("grid gap-8").child(
-                Suspense(
-                    SuspenseProps::builder()
-                        // No specific fallback content is rendered here; the component
-                        // simply waits for data to load before rendering anything.
-                        .fallback(|| ())
-                        .children(TypedChildren::to_children(move || {
-                            For(
-                                ForProps::builder()
-                                    .each(move || references.get().unwrap_or_default())
-                                    .key(|r| format!("{:?}", r.id))
-                                    .children(|r| {
-                                        // Render each project reference as a stylized card.
-                                        div().class("relative p-6 rounded-2xl transition-colors duration-500 group bg-[#ffef5c]/8 hover:bg-[#ffef5c]/10").child((
-                                            div().class("absolute inset-0 rounded-2xl -z-10 blur-2xl"),
-                                            div().class("absolute inset-2 rounded-xl border shadow-lg -z-10 bg-[#ffef5c]/10 backdrop-blur-xl shadow-[#ffef5c]/5 border-[#ffef5c]/20"),
-                                            div().class("absolute inset-2 rounded-xl border -z-10 backdrop-blur-2xl bg-white/5 border-white/10").child(
-                                                div().class("absolute inset-0 bg-[linear-gradient(0deg,transparent_24px,rgba(255,255,255,0.03)_25px),linear-gradient(90deg,transparent_24px,rgba(255,255,255,0.03)_25px)] bg-[size:25px_25px]"),
-                                            ),
-                                            div().class("flex relative flex-col").child((
-                                                h3().class("mb-2 text-xl font-bold text-[#ffef5c]").child(r.title),
-                                                p().class("flex-grow mb-4 text-sm text-gray-300").child(r.description),
-                                                div().class("grid grid-cols-2 gap-4").child(
-                                                    For(
-                                                        ForProps::builder()
-                                                            // Combine tech stack names with their corresponding percentages.
-                                                            .each(move || {
-                                                                r.tech_stack
-                                                                    .clone()
-                                                                    .into_iter()
-                                                                    .zip(r.teck_stack_percentage.clone())
-                                                                    .collect::<Vec<_>>()
-                                                            })
-                                                            .key(|tech| tech.0.to_string())
-                                                            .children(|tech| {
-                                                                div().child(
-                                                                    (
-                                                                        div().class("flex justify-between items-center mb-1")
-                                                                            .child((
-                                                                                span().class("text-xs font-medium text-[#ffef5c]").child(tech.0.to_string()),
-                                                                                span().class("text-xs text-gray-400").child(format!("{}%", tech.1))
-                                                                            )),
-                                                                        div().class("overflow-hidden h-1.5 rounded-full bg-black/40 backdrop-blur-sm")
-                                                                            .child(
-                                                                                div()
-                                                                                    .class("h-full bg-gradient-to-r from-[#ffef5c] to-[#ffef5c]")
-                                                                                    // Ensure the width does not exceed 100%.
-                                                                                    .style(format!("width: {}%", tech.1.min(100))),
-                                                                            )
-                                                                ))
-                                                            })
-                                                            .build(),
-                                                    ),
-                                                ),
-                                            )),
-                                        ))
-                                    })
-                                    .build()
-                            )
-                        }))
-                        .build()
-                )
+    let list = move || {
+        let activities = activities.get()?;
+        let failed = activities.is_err();
+        let mut activities = activities.unwrap_or_default();
+        Some(match projects.get()? {
+            Err(_) => load_failed("The projects"),
+            Ok(projects) if projects.is_empty() => p().child("No projects yet.").into_any(),
+            Ok(projects) => (
+                failed.then(|| load_failed("The latest activity")),
+                projects
+                    .into_iter()
+                    .map(|project| {
+                        let recent = activities.remove(&project.url).unwrap_or_default();
+                        row(project, recent)
+                    })
+                    .collect::<Vec<_>>(),
             )
-        )
+                .into_any(),
+        })
+    };
+
+    (
+        Title(TitleProps::builder().text("Projects | Alex Thola").build()),
+        page_head::component(
+            "Projects",
+            "Things I've built or worked on, mostly fast solutions to network and operating \
+             system problems. I also consult on Rust architecture, observability and runtime tuning.",
+        ),
+        when_loaded(list),
+    )
+}
+
+fn row(project: Reference, recent: Vec<Activity>) -> impl IntoView {
+    let languages: Vec<(String, u8)> = project
+        .tech_stack
+        .into_iter()
+        .zip(project.teck_stack_percentage)
+        .collect();
+    let breakdown = languages
+        .iter()
+        .map(|(name, percent)| format!("{name} {percent}%"))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    article().class("project").child((
+        figure::plate(&project.title),
+        div().child((
+            h2().child(outbound(project.url, project.title)),
+            p().child(project.description),
+            div().class("languages").attr("aria-hidden", "true").child(
+                languages
+                    .into_iter()
+                    .map(|(_, percent)| span().attr("style", format!("flex-grow:{percent}")))
+                    .collect::<Vec<_>>(),
+            ),
+            p().class("soft").child(breakdown),
+            (!recent.is_empty()).then(|| {
+                (
+                    h3().child("Latest activity"),
+                    recent
+                        .into_iter()
+                        .map(|activity| {
+                            div().class("entry").child((
+                                date::component(&activity.created_at, true),
+                                p().child(outbound(
+                                    activity.source.unwrap_or_default(),
+                                    activity.content,
+                                )),
+                            ))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }),
+        )),
     ))
 }

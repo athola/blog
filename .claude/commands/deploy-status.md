@@ -14,11 +14,10 @@ APP_URL=$(doctl apps list --format DefaultIngress,Spec.Name --no-header | grep a
 ```
 
 1. `doctl apps list-deployments "$APP_ID" --format ID,Cause,Phase,Progress --no-header | head -5`
-2. `curl -s "$APP_URL/health"`
+2. `curl -s "$APP_URL/health"`, and `curl -s "$APP_URL/ready"`, which only says "ready" once SurrealDB has answered
 3. `doctl apps logs "$APP_ID" --type run 2>&1 | grep -i "surreal\|connect\|router\|error\|listen" | tail -10`
 
 Summarize:
 - Current deployment phase and progress
-- App version from health endpoint
 - Whether SurrealDB is connected
 - Any errors in runtime logs

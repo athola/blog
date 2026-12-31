@@ -4,7 +4,8 @@ description: Build the Docker image and push to DigitalOcean Container Registry
 args: tag
 ---
 
-Build the Docker image from the current branch and push to DOCR.
+Build the Docker image from the current branch and push to DOCR. App Platform
+does not deploy this image; it builds its own from the Dockerfile.
 
 Tag argument `$ARGUMENTS` defaults to `latest`.
 

@@ -1,376 +1,285 @@
-//! This module defines the core data structures (structs and enums) used throughout
-//! the blog application.
-//!
-//! It includes definitions for `AppState` (for server-side state management),
-//! `Author`, `Post`, `Reference`, and `Activity` records, along with their
-//! serialization/deserialization logic and `Default` implementations.
+//! What pages, server functions and the database exchange.
 
 use serde::{Deserialize, Serialize};
-use surrealdb::sql::Thing;
+#[cfg(feature = "ssr")]
+use surrealdb::types::{Datetime, Kind, RecordId, RecordIdKey, SurrealValue, Value};
 
+/// What request handlers and server functions share.
 #[cfg(feature = "ssr")]
-use axum::extract::FromRef;
-#[cfg(feature = "ssr")]
-use leptos::config::LeptosOptions;
-#[cfg(feature = "ssr")]
-use surrealdb::{Surreal, engine::remote::http::Client};
-
-#[cfg(feature = "ssr")]
-#[derive(FromRef, Debug, Clone)]
+#[derive(axum::extract::FromRef, Clone, Debug)]
 pub struct AppState {
-    pub db: std::sync::Arc<Surreal<Client>>,
-    pub leptos_options: std::sync::Arc<LeptosOptions>,
+    pub db: crate::db::Database,
+    pub leptos_options: leptos::config::LeptosOptions,
+}
+
+/// A point in time: a `datetime` in the database, text everywhere else.
+///
+/// SurrealDB does not convert between `datetime` and `String`, so a plain
+/// `String` field fails to load. Empty means unset, which lets the column's
+/// `DEFAULT` apply on create.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Timestamp(pub String);
+
+impl Timestamp {
+    /// The `YYYY-MM-DD` part.
+    #[must_use]
+    pub fn date(&self) -> &str {
+        self.0.split('T').next().unwrap_or_default()
+    }
+}
+
+impl std::ops::Deref for Timestamp {
+    type Target = String;
+
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+
+impl From<String> for Timestamp {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
 }
 
 #[cfg(feature = "ssr")]
-impl FromRef<AppState> for LeptosOptions {
-    fn from_ref(state: &AppState) -> Self {
-        state.leptos_options.as_ref().clone()
+impl SurrealValue for Timestamp {
+    fn kind_of() -> Kind {
+        Datetime::kind_of()
     }
-}
 
-/// Represents an author of a blog post.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Author {
-    pub id: Thing,
-    pub name: String,
-    pub email: String,
-    pub bio: Option<String>,
-    pub linkedin: Option<String>,
-    pub twitter: Option<String>,
-    pub github: Option<String>,
-}
-
-impl Default for Author {
-    /// Provides default values for `Author` fields.
-    fn default() -> Self {
-        Self {
-            id: Thing::from(("author", "0")),
-            name: String::new(),
-            email: String::new(),
-            bio: None,
-            linkedin: None,
-            twitter: None,
-            github: None,
+    fn into_value(self) -> Value {
+        if self.0.is_empty() {
+            return Value::None;
         }
+        // Text that is not a date is passed on for the database to reject.
+        self.0
+            .parse::<Datetime>()
+            .map_or_else(|_| Value::String(self.0), Value::Datetime)
+    }
+
+    fn from_value(value: Value) -> Result<Self, surrealdb::Error> {
+        Datetime::from_value(value).map(|datetime| Self(datetime.to_string()))
     }
 }
 
-/// Represents a blog post.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Who wrote a post. The database has more about them, which stays there.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ssr", derive(SurrealValue))]
+pub struct Author {
+    pub name: String,
+}
+
+/// A published post.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ssr", derive(SurrealValue))]
 pub struct Post {
-    pub id: Thing,
     pub title: String,
     pub summary: String,
     pub body: String,
     pub tags: Vec<String>,
     pub author: Author,
+    /// In minutes. Zero if unknown.
     pub read_time: usize,
-    pub total_views: usize,
-    pub slug: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-    pub is_published: bool,
+    pub slug: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub header_image: Option<String>,
 }
 
-impl Default for Post {
-    /// Provides default values for `Post` fields.
-    fn default() -> Self {
-        Self {
-            id: Thing::from(("post", "0")),
-            title: String::new(),
-            summary: String::new(),
-            body: String::new(),
-            tags: vec![],
-            author: Author::default(),
-            read_time: 0,
-            total_views: 0,
-            slug: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-            is_published: true,
-            header_image: None,
+/// What a list needs to know about a post: everything but its text and author.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ssr", derive(SurrealValue))]
+pub struct PostCard {
+    pub title: String,
+    pub summary: String,
+    pub slug: String,
+    pub tags: Vec<String>,
+    /// In minutes. Zero if unknown.
+    pub read_time: usize,
+    pub created_at: Timestamp,
+}
+
+/// A project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ssr", derive(SurrealValue))]
+pub struct Reference {
+    pub title: String,
+    pub description: String,
+    pub url: String,
+    pub tech_stack: Vec<String>,
+    /// One for each of `tech_stack`. The database checks that.
+    pub teck_stack_percentage: Vec<u8>,
+}
+
+/// Where the site lives.
+pub const SITE_URL: &str = "https://alexthola.com";
+
+/// Another site that activity is synced from.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Origin {
+    GitHub,
+    X,
+}
+
+impl Origin {
+    /// What readers know it as.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::X => "X",
+        }
+    }
+
+    /// How the record keys of its activities start.
+    #[must_use]
+    pub const fn key_prefix(self) -> &'static str {
+        match self {
+            Self::GitHub => "github-",
+            Self::X => "x-",
         }
     }
 }
 
-/// Represents a project reference or portfolio item.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Reference {
-    pub id: Thing,
-    pub title: String,
-    pub description: String,
-    pub url: String,
-    pub tags: Vec<String>,
-    pub tech_stack: Vec<String>,
-    pub teck_stack_percentage: Vec<u8>,
-    pub created_at: String,
-    pub updated_at: String,
-    pub is_published: bool,
-}
-
-/// Represents an activity record, typically for an activity stream or event log.
+/// A note, the announcement of a post, or something synced from another site.
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Activity {
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<Thing>,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub source: Option<String>,
+    pub created_at: Timestamp,
+    /// Unset for what was written here.
+    pub origin: Option<Origin>,
+}
+
+/// A note to add, as sent to `/api/activities/create`.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NewActivity {
     pub content: String,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub source: Option<String>,
+    /// The time it is added, if empty.
     #[serde(default)]
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub created_at: String,
+    pub created_at: Timestamp,
+}
+
+/// An activity as it is stored.
+#[cfg(feature = "ssr")]
+#[derive(Debug, Clone, PartialEq, SurrealValue)]
+pub struct ActivityRow {
+    pub id: RecordId,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub source: Option<String>,
+    pub created_at: Timestamp,
+}
+
+#[cfg(feature = "ssr")]
+impl From<ActivityRow> for Activity {
+    fn from(row: ActivityRow) -> Self {
+        let origin = match &row.id.key {
+            RecordIdKey::String(key) => [Origin::GitHub, Origin::X]
+                .into_iter()
+                .find(|origin| key.starts_with(origin.key_prefix())),
+            _ => None,
+        };
+        Self {
+            content: row.content,
+            tags: row.tags,
+            source: row.source,
+            created_at: row.created_at,
+            origin,
+        }
+    }
 }
 
 impl Activity {
-    /// Builds the deterministic `activity:post-<slug>` identifier used by newsletter
-    /// sync jobs for deduplicating post announcements.
+    /// Whether this note links to a post on this site, as announcements do.
     #[must_use]
-    pub fn deterministic_post_id<S: AsRef<str>>(slug: S) -> Thing {
-        let slug = slug.as_ref();
-        let trimmed = slug.trim();
-        let stripped = trimmed.trim_matches('/');
-        assert!(
-            !stripped.is_empty(),
-            "slug must not be empty when deriving an activity id"
-        );
+    pub fn announces_post(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.starts_with(&format!("{SITE_URL}/post/")))
+    }
 
-        let normalized = stripped.replace(' ', "-").to_ascii_lowercase();
-        let without_mid_post = normalized.replace("-post-", "-");
-        let cleaned = if without_mid_post.ends_with("-post") {
-            without_mid_post[..without_mid_post.len() - 5].to_string()
-        } else {
-            without_mid_post
-        };
-        Thing::from(("activity", format!("post-{}", cleaned).as_str()))
+    /// The text, without the address that announcements repeat at the end.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        self.source
+            .as_ref()
+            .and_then(|source| self.content.strip_suffix(&format!(" ({source})")))
+            .unwrap_or(&self.content)
     }
 }
 
-#[cfg(test)]
-mod activity_type_tests {
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Verifies the default values of the `Activity` struct.
     #[test]
-    fn test_activity_default_values() {
-        let activity = Activity::default();
-
-        assert_eq!(activity.content, "");
-        assert_eq!(activity.tags, Vec::<String>::new());
-        assert_eq!(activity.source, None);
-        assert_eq!(activity.created_at, "");
-        assert_eq!(activity.id, None);
-    }
-
-    /// Confirms that two `Activity` instances with identical content are equal.
-    #[test]
-    fn test_activity_partial_equality() {
-        let activity1 = Activity {
-            content: "Test content".to_string(),
-            tags: vec!["test".to_string()],
-            source: Some("https://example.com".to_string()),
-            created_at: "2023-01-01T00:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let activity2 = Activity {
-            content: "Test content".to_string(),
-            tags: vec!["test".to_string()],
-            source: Some("https://example.com".to_string()),
-            created_at: "2023-01-01T00:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        assert_eq!(activity1, activity2);
-    }
-
-    /// Verifies that two `Activity` instances with different content are not equal.
-    #[test]
-    fn test_activity_inequality() {
-        let activity1 = Activity {
-            content: "Content 1".to_string(),
-            ..Default::default()
-        };
-
-        let activity2 = Activity {
-            content: "Content 2".to_string(),
-            ..Default::default()
-        };
-
-        assert_ne!(activity1, activity2);
-    }
-
-    /// Tests `Activity` serialization and deserialization roundtrip for data integrity.
-    #[test]
-    fn test_activity_serialization_roundtrip() {
-        let original_activity = Activity {
-            content: "Test activity content".to_string(),
-            tags: vec!["rust".to_string(), "testing".to_string()],
-            source: Some("https://github.com".to_string()),
-            created_at: "2023-12-25T15:30:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let serialized = serde_json::to_string(&original_activity).expect("Serialization failed");
-        let deserialized: Activity =
-            serde_json::from_str(&serialized).expect("Deserialization failed");
-
-        assert_eq!(original_activity.content, deserialized.content);
-        assert_eq!(original_activity.tags, deserialized.tags);
-        assert_eq!(original_activity.source, deserialized.source);
-        assert_eq!(original_activity.created_at, deserialized.created_at);
-        assert_eq!(original_activity.id, deserialized.id);
-    }
-
-    /// Verifies the JSON structure of a serialized `Activity` instance.
-    /// Checks that the `id` field is omitted when not explicitly provided.
-    #[test]
-    fn test_activity_json_structure() {
-        let activity = Activity {
-            content: "JSON test".to_string(),
-            tags: vec!["json".to_string()],
-            source: Some("https://json.org".to_string()),
-            created_at: "2023-01-01T00:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let json_value = serde_json::to_value(activity).expect("JSON conversion failed");
-
-        assert!(json_value.is_object());
-        assert_eq!(json_value["content"], "JSON test");
-        assert_eq!(json_value["tags"], json!(["json"]));
-        assert_eq!(json_value["source"], "https://json.org");
-        assert_eq!(json_value["created_at"], "2023-01-01T00:00:00Z");
-
-        // The RecordId in SurrealDB 3.0 may serialize as a string ("activity:0") or as an object.
-        // This test verifies that the `id` field is omitted when not provided, as expected.
-        assert!(
-            json_value.get("id").is_none(),
-            "id should be omitted when not provided"
-        );
-    }
-
-    /// Tests `Activity` serialization and deserialization with an empty tag list.
-    #[test]
-    fn test_activity_with_empty_tags() {
-        let activity = Activity {
-            content: "No tags".to_string(),
-            tags: Vec::new(),
-            source: None,
-            created_at: "2023-01-01T00:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let serialized = serde_json::to_string(&activity).unwrap();
-        let deserialized: Activity = serde_json::from_str(&serialized).unwrap();
-
-        assert!(deserialized.tags.is_empty());
-        assert_eq!(deserialized.content, "No tags");
-    }
-
-    /// Tests `Activity` serialization and deserialization when the source is `None`.
-    #[test]
-    fn test_activity_with_none_source() {
-        let activity = Activity {
-            content: "No source".to_string(),
-            tags: vec!["test".to_string()],
-            source: None,
-            created_at: "2023-01-01T00:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let serialized = serde_json::to_string(&activity).unwrap();
-        let deserialized: Activity = serde_json::from_str(&serialized).unwrap();
-
-        assert!(deserialized.source.is_none());
-        assert_eq!(deserialized.content, "No source");
-    }
-
-    /// Verifies that `Activity` instances handle special characters correctly during serialization.
-    #[test]
-    fn test_activity_with_special_characters() {
-        let activity = Activity {
-            content: "Special chars: áéíóú ñ ¿¡ 🚀".to_string(),
-            tags: vec!["español".to_string(), "unicode".to_string()],
-            source: Some("https://example.com/path?query=value&other=123".to_string()),
-            created_at: "2023-01-01T00:00:00Z".to_string(),
-            ..Default::default()
-        };
-
-        let serialized = serde_json::to_string(&activity).unwrap();
-        let deserialized: Activity = serde_json::from_str(&serialized).unwrap();
-
-        assert_eq!(deserialized.content, "Special chars: áéíóú ñ ¿¡ 🚀");
+    fn a_new_activity_needs_only_its_text() {
+        let activity: NewActivity = serde_json::from_value(json!({ "content": "Hi" })).unwrap();
         assert_eq!(
-            deserialized.tags,
-            vec!["español".to_string(), "unicode".to_string()]
+            activity,
+            NewActivity {
+                content: "Hi".to_string(),
+                ..Default::default()
+            }
         );
-        assert_eq!(
-            deserialized.source,
-            Some("https://example.com/path?query=value&other=123".to_string())
-        );
+        let invalid = json!({ "content": 123, "tags": "not-an-array" });
+        assert!(serde_json::from_value::<NewActivity>(invalid).is_err());
     }
 
-    /// Tests `deterministic_post_id` helper function for slug normalization.
     #[test]
-    fn test_activity_deterministic_id_helper_normalizes_slug() {
-        let id = Activity::deterministic_post_id(" /Rust-Launch/ ");
-        assert_eq!(id, Thing::from(("activity", "post-rust-launch")));
-
-        let id_with_trailing = Activity::deterministic_post_id(" demo-post ");
-        assert_eq!(id_with_trailing, Thing::from(("activity", "post-demo")));
-
-        let id_with_mid = Activity::deterministic_post_id(" demo-post-beta ");
-        assert_eq!(id_with_mid, Thing::from(("activity", "post-demo-beta")));
+    fn only_synced_activities_have_an_origin() {
+        let origin = |key: &str| {
+            Activity::from(ActivityRow {
+                id: RecordId::new("activity", key),
+                content: String::new(),
+                tags: vec![],
+                source: None,
+                created_at: Timestamp::default(),
+            })
+            .origin
+        };
+        assert_eq!(origin("github-1"), Some(Origin::GitHub));
+        assert_eq!(origin("x-1"), Some(Origin::X));
+        assert_eq!(origin("post-github-1"), None);
     }
 
-    /// Ensures `deterministic_post_id` panics when given an empty or whitespace-only slug.
     #[test]
-    #[should_panic(expected = "slug must not be empty")]
-    fn test_activity_deterministic_id_rejects_empty_input() {
-        let _ = Activity::deterministic_post_id("   ");
-    }
-
-    /// Verifies the `Activity` struct's `Clone` implementation.
-    #[test]
-    fn test_activity_clone() {
-        let original = Activity {
-            content: "Clone test".to_string(),
-            tags: vec!["clone".to_string()],
-            source: Some("https://clone.com".to_string()),
-            created_at: "2023-01-01T00:00:00Z".to_string(),
+    fn post_announcements_are_recognized_and_lose_their_address() {
+        let note = |content: &str, source: &str| Activity {
+            content: content.to_string(),
+            source: Some(source.to_string()),
             ..Default::default()
         };
+        let url = "https://alexthola.com/post/hi";
+        let announcement = note(&format!("Published: Hi ({url})"), url);
+        assert!(announcement.announces_post());
+        assert_eq!(announcement.text(), "Published: Hi");
 
-        let cloned = original.clone();
-
-        assert_eq!(original, cloned);
-        assert_eq!(original.content, cloned.content);
-        assert_eq!(original.tags, cloned.tags);
-        assert_eq!(original.source, cloned.source);
+        let other = note("Worth reading (again)", "https://example.com");
+        assert!(!other.announces_post());
+        assert_eq!(other.text(), "Worth reading (again)");
     }
 
-    /// Verifies the `Activity` struct's `Debug` formatting.
     #[test]
-    fn test_activity_debug_format() {
-        let activity = Activity {
-            content: "Debug test".to_string(),
-            tags: vec!["debug".to_string()],
-            source: Some("https://debug.com".to_string()),
-            created_at: "2023-01-01T00:00:00Z".to_string(),
-            ..Default::default()
-        };
+    fn timestamp_is_a_datetime_in_the_database_and_text_in_json() {
+        let text = "2026-04-30T12:00:00Z";
+        let timestamp = Timestamp(text.to_string());
 
-        let debug_string = format!("{:?}", activity);
-
-        assert!(debug_string.contains("Activity"));
-        assert!(debug_string.contains("Debug test"));
-        assert!(debug_string.contains("debug"));
-        assert!(debug_string.contains("https://debug.com"));
+        let stored = timestamp.clone().into_value();
+        assert_eq!(stored, Value::Datetime(text.parse().unwrap()));
+        assert_eq!(Timestamp::from_value(stored).unwrap(), timestamp);
+        assert_eq!(serde_json::to_value(&timestamp).unwrap(), json!(text));
+        assert_eq!(Timestamp::default().into_value(), Value::None);
+        assert_eq!(timestamp.date(), "2026-04-30");
+        assert_eq!(Timestamp::default().date(), "");
     }
 }

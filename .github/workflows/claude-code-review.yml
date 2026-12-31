@@ -12,15 +12,12 @@ on:
       - "Cargo.lock"
       # Build configuration changes
       - "Makefile"
-      - "Makefile.toml"
-      - "leptosfmt.toml"
       - "Dockerfile"
       # Frontend assets and styling (affects build output)
       - "style/**/*.css"
-      - "style/**/*.js"
       - "public/**"
       - ".config/**"
-      - "audit.toml"
+      - ".cargo/audit.toml"
       # Exclude documentation changes from triggering review
       - "!**/*.md"
       - "!LICENSE"
@@ -28,8 +25,6 @@ on:
       - "!.github/**/*.md"
       # Exclude non-essential configuration
       - "!.gitleaksignore"
-      - "!.semgrep.yml"
-      - "!run_secret_scan.sh"
 
 permissions:
   contents: read
@@ -37,12 +32,13 @@ permissions:
 
 jobs:
   claude-review:
-    # Only run review for external contributors or first-time contributors
+    # Pull requests from forks get no secrets, so the review cannot run on them.
+    # The owner asks for a review with a comment instead, see claude.yml.
     if: |
+      github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'athola' &&
-      (github.event.pull_request.author_association == 'CONTRIBUTOR' ||
-       github.event.pull_request.author_association == 'FIRST_TIME_CONTRIBUTOR')
-    
+      github.event.pull_request.user.type != 'Bot'
+
     runs-on: ubuntu-latest
     timeout-minutes: 10  # Optimized: Set timeout for faster feedback
     permissions:
@@ -53,13 +49,13 @@ jobs:
     
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 1
 
       - name: Run Claude Code Review
         id: claude-review
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         timeout-minutes: 8  # Optimized: Set specific timeout for the action
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

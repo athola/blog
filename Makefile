@@ -5,10 +5,9 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 .PHONY: help format fmt build build-release rebuild rebuild-clean \
-	lint lint-fix lint-md test test-ci test-unit test-server-integration \
-	test-server-integration-embedded test-integration-pattern test-report \
-	test-coverage test-coverage-html test-retry test-db test-email \
-	test-migrations test-server build-assets install-pkgs install-test-tools \
+	lint lint-fix lint-md lint-tokens test test-server-integration test-report \
+	test-coverage test-coverage-html test-email test-migrations \
+	build-assets install-pkgs install-test-tools \
 	install-surrealdb upgrade security outdated sort spellcheck udeps bloat \
 	init-db start-db stop-db reset-db watch teardown clean-test-artifacts \
 	validate server server-release precommit githooks \
@@ -19,17 +18,12 @@ dev: watch
 all: build test
 
 include .config.mk
-export OPENSSL_NO_VENDOR := 1
 
-CARGO_MAKE_CMD := cargo make --makefile Makefile.toml
 ECHO_PREFIX := @echo '[$@]:'
 SCRIPTS_DIR := ./scripts
 
-define BRIDGE_CARGO_MAKE
-$1:
-	$(ECHO_PREFIX) $2
-	@$(CARGO_MAKE_CMD) $1
-endef
+# `make install-surrealdb` installs here. The tests also look for `surreal` on PATH.
+export PATH := $(HOME)/.surrealdb:$(PATH)
 
 help:
 	@echo "--------------------------------------"
@@ -43,7 +37,9 @@ help:
 	@echo ""
 	@echo "Build:"
 	@echo "  build               : Build workspace artifacts (debug)"
-	@echo "  build-release       : Build workspace artifacts (release)"
+	@echo "  build-release       : Build the site as production does"
+	@echo "  rebuild             : Format, build and test"
+	@echo "  rebuild-clean       : Remove build artifacts, then rebuild"
 	@echo "  check               : Fast type-check without codegen"
 	@echo "  clean               : Remove build artifacts"
 	@echo ""
@@ -52,25 +48,24 @@ help:
 	@echo "  lint                : Run clippy with warnings as errors"
 	@echo "  lint-md             : Lint Markdown files with markdownlint-cli2"
 	@echo "  lint-fix            : Apply clippy autofixes where possible"
-	@echo "  precommit           : Run fast checks the pre-commit hook depends on"
+	@echo "  lint-tokens         : Block colors in component code that are not tokens"
+	@echo "  precommit           : Run the checks of the pre-commit hook; changes no files"
 	@echo "  validate            : Run full validation workflow"
 	@echo ""
 	@echo "Testing:"
-	@echo "  test                : Run full cargo test suite (with assets)"
-	@echo "  test-ci             : Lightweight CI integration tests"
-	@echo "  test-unit           : Unit tests only"
-	@echo "  test-server         : Server-focused nextest suite"
-	@echo "  test-db             : Database-focused nextest suite"
-	@echo "  test-email          : Email-focused nextest suite"
-	@echo "  test-migrations     : Migration-focused nextest suite"
-	@echo "  test-retry          : Retry-focused nextest suite"
+	@echo "  test                : Run every test, including server integration"
+	@echo "  test-server-integration : Server integration tests only (needs surreal)"
+	@echo "  test-email          : Tests of e-mail addresses and settings"
+	@echo "  test-migrations     : Database migration tests only (needs surreal)"
 	@echo "  test-coverage       : Generate lcov coverage report"
 	@echo "  test-coverage-html  : Generate HTML coverage report"
 	@echo "  test-report         : Run nextest CI profile"
+	@echo "  clean-test-artifacts : Remove the test reports"
 	@echo ""
 	@echo "Database:"
-	@echo "  start-db / stop-db  : Manage local SurrealDB instance"
-	@echo "  init-db             : Initialize database users"
+	@echo "  start-db            : Start a local SurrealDB if needed and apply the schema"
+	@echo "  stop-db             : Stop the SurrealDB that start-db started"
+	@echo "  init-db             : Alias of start-db"
 	@echo "  reset-db            : Stop, wipe, and restart database"
 	@echo ""
 	@echo "Documentation:"
@@ -84,17 +79,17 @@ help:
 	@echo "Tooling:"
 	@echo "  install-pkgs        : Install required Cargo tooling"
 	@echo "  install-test-tools  : Install cargo-nextest / cargo-llvm-cov"
-	@echo "  install-surrealdb   : Download SurrealDB locally"
+	@echo "  install-surrealdb   : Install SurrealDB into ~/.surrealdb"
 	@echo "  build-assets        : Build frontend assets required by tests"
 	@echo "  githooks            : Point git core.hooksPath at ./githooks/"
 	@echo ""
 	@echo "Maintenance:"
 	@echo "  upgrade             : Update workspace dependencies"
-	@echo "  security            : Run cargo audit"
+	@echo "  security            : Fail on known vulnerabilities in dependencies"
 	@echo "  outdated            : Check dependency versions"
 	@echo "  sort                : Sort Cargo manifests"
 	@echo "  spellcheck          : Spellcheck documentation"
-	@echo "  udeps               : Detect unused dependencies (nightly)"
+	@echo "  udeps               : Detect unused dependencies"
 	@echo "  bloat               : Inspect binary bloat"
 
 build:
@@ -103,15 +98,18 @@ build:
 
 build-release:
 	$(ECHO_PREFIX) Building $(PROJECT) {release}
-	@cargo build --workspace --release
+	@cargo leptos build --release
 
 rebuild:
 	$(ECHO_PREFIX) Rebuilding $(PROJECT)
-	@$(CARGO_MAKE_CMD) rebuild
+	@$(MAKE) fmt
+	@$(MAKE) build
+	@$(MAKE) test
 
 rebuild-clean:
 	$(ECHO_PREFIX) Rebuilding $(PROJECT) from a clean state
-	@$(CARGO_MAKE_CMD) rebuild-clean
+	@$(MAKE) clean
+	@$(MAKE) rebuild
 
 clean:
 	$(ECHO_PREFIX) Cleaning build artifacts
@@ -131,11 +129,11 @@ ci:
 	@echo "Checking formatting..."
 	@cargo fmt --all -- --check
 	@echo "Running linter..."
-	@$(CARGO_MAKE_CMD) lint
+	@$(MAKE) lint
 	@echo "Running tests..."
 	@$(MAKE) test
 	@echo "Building release..."
-	@cargo build --workspace --release
+	@$(MAKE) build-release
 	@echo "CI pipeline completed successfully"
 
 fmt:
@@ -144,128 +142,116 @@ fmt:
 
 lint:
 	$(ECHO_PREFIX) Linting $(PROJECT)
-	@$(CARGO_MAKE_CMD) lint
+	@cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 lint-fix:
 	$(ECHO_PREFIX) Applying clippy fixes
-	@$(CARGO_MAKE_CMD) lint-fix
+	@cargo clippy --workspace --fix --allow-dirty --allow-staged
+
+lint-tokens:
+	$(ECHO_PREFIX) Checking token discipline
+	@$(SCRIPTS_DIR)/lint_tokens.sh
 
 ## --- Testing workflow ----------------------------------------------------
 
+# Always built: a release build leaves files with other names in target/site, and
+# the debug server would link to ones that are not there.
 build-assets:
 	$(ECHO_PREFIX) Building frontend assets
 	@if ! rustup target list --installed | grep -q "wasm32-unknown-unknown"; then \
 		echo "Installing WebAssembly target..."; \
 		rustup target add wasm32-unknown-unknown; \
 	fi
-	@if [ ! -f target/site/pkg/blog.css ] || [ ! -f target/site/pkg/blog.js ] || [ ! -f target/site/pkg/blog.wasm ]; then \
-		echo "Assets missing or incomplete, rebuilding..."; \
-		cargo leptos build; \
-	else \
-		echo "Assets already exist, skipping build"; \
-	fi
+	@cargo leptos build --frontend-only
 
+# A --workspace build also enables leptos/hydrate (from frontend) in the server
+# binary, which then panics while rendering, so server is tested on its own.
 test: build-assets
 	$(ECHO_PREFIX) Testing $(PROJECT)
-	@echo "Running Rust unit and integration tests..."
-	@set -a; . ./.env.test; set +a; cargo test --workspace --no-fail-fast --lib --bins
-	@set -a; . ./.env.test; set +a; cargo test migration_core_tests --no-fail-fast
-	@set -a; . ./.env.test; set +a; cargo test schema_evolution_tests --no-fail-fast
-ifeq ($(RUN_SERVER_INTEGRATION_TESTS),1)
-	@$(SCRIPTS_DIR)/run_integration_tests.sh
-else
-	@echo "Skipping server_integration_tests (set RUN_SERVER_INTEGRATION_TESTS=1 to enable)"
-endif
-	@echo ""
-	@echo "Full test suite completed successfully!"
-	@echo "Note: Run 'make test-server-integration' separately to test server functionality"
+	@cargo test --workspace --exclude server --no-fail-fast
+	@cargo test -p server --no-fail-fast
 
-test-server-integration:
+test-server-integration: build-assets
 	$(ECHO_PREFIX) Running server integration tests
-	@test -f $(SCRIPTS_DIR)/db.sh || { echo "Error: missing $(SCRIPTS_DIR)/db.sh"; exit 1; }
-	@test -f $(SCRIPTS_DIR)/stop-db.sh || { echo "Error: missing $(SCRIPTS_DIR)/stop-db.sh"; exit 1; }
-	@echo "Starting database for integration tests..."
-	@bash $(SCRIPTS_DIR)/db.sh
-	@echo "Running server integration tests..."
-	@set -a; . ./.env.test; set +a; cargo test --test server_integration_tests --no-fail-fast || true
-	@echo "Cleaning up database..."
-	@bash $(SCRIPTS_DIR)/stop-db.sh
+	@cargo test -p server --test server_integration_tests
 
-test-server-integration-embedded:
-	@echo "  Checking for existing database process..."
-	@bash $(SCRIPTS_DIR)/stop-db.sh
-	@echo "  Starting fresh database instance..."
-	@bash $(SCRIPTS_DIR)/db.sh
-	@echo "  Running server integration tests..."
-	@set -a; . ./.env.test; set +a; cargo test --test server_integration_tests --no-fail-fast -- --test-threads=1 || (echo "Server integration tests failed, cleaning up..." && bash $(SCRIPTS_DIR)/stop-db.sh && false)
-	@echo "  Cleaning up database process..."
-	@bash $(SCRIPTS_DIR)/stop-db.sh
-	@echo "  Server integration tests completed successfully"
+test-migrations:
+	$(ECHO_PREFIX) Running migration tests
+	@$(SCRIPTS_DIR)/test_apply_migrations.sh
+	@cargo test --test migration_core_tests
 
-test-ci:
-	@echo "  Running lightweight CI tests..."
-	@for test in $$(find . -name "*_ci*.rs" -o -name "*ci_*.rs" | sed 's/\.rs$$//' | xargs basename -a); do \
-		echo "  Running CI test: $$test"; \
-		set -a; . ./.env.test; set +a; cargo test --test $$test --features ci --no-fail-fast -- --test-threads=1 || exit 1; \
-	done
-	@echo "  CI tests completed successfully"
+test-report: install-test-tools
+	$(ECHO_PREFIX) Running nextest CI profile
+	@cargo nextest run --workspace --exclude frontend --profile ci
 
-test-unit:
-	@echo "  Running unit tests only..."
-	@for test in $$(find . -name "*_unit*.rs" -o -name "*unit_*.rs" | sed 's/\.rs$$//' | xargs basename -a); do \
-		echo "  Running unit test: $$test"; \
-		set -a; . ./.env.test; set +a; cargo test --test $$test --no-fail-fast || exit 1; \
-	done
-	@echo "  Unit tests completed successfully"
+test-email: install-test-tools
+	$(ECHO_PREFIX) Running email-focused tests
+	@cargo nextest run --workspace --exclude frontend -- mail
 
-test-integration-pattern:
-	@echo "  Running integration tests matching pattern..."
-	@for test in $$(find . -name "*integration*.rs" | sed 's/\.rs$$//' | xargs basename -a); do \
-		echo "  Running integration test: $$test"; \
-		set -a; . ./.env.test; set +a; cargo test --test $$test --no-fail-fast -- --test-threads=1 || exit 1; \
-	done
-	@echo "  Integration pattern tests completed successfully"
+# "functions have mismatched data" warnings are expected: generic and inline
+# functions are compiled into several crates.
+test-coverage: install-test-tools
+	$(ECHO_PREFIX) Generating lcov coverage report
+	@mkdir -p test-results/coverage
+	@cargo llvm-cov clean --workspace
+	@cargo llvm-cov nextest --workspace --exclude frontend --lib --bins --lcov --output-path test-results/coverage/lcov.info
+	@echo "Coverage report: test-results/coverage/lcov.info"
 
-$(eval $(call BRIDGE_CARGO_MAKE,test-report,Running nextest CI profile))
-$(eval $(call BRIDGE_CARGO_MAKE,test-coverage,Generating lcov coverage report))
-$(eval $(call BRIDGE_CARGO_MAKE,test-coverage-html,Generating HTML coverage report))
-$(eval $(call BRIDGE_CARGO_MAKE,test-retry,Running retry-focused tests))
-$(eval $(call BRIDGE_CARGO_MAKE,test-db,Running database-focused tests))
-$(eval $(call BRIDGE_CARGO_MAKE,test-email,Running email-focused tests))
-$(eval $(call BRIDGE_CARGO_MAKE,test-migrations,Running migration-focused tests))
-$(eval $(call BRIDGE_CARGO_MAKE,test-server,Running server-focused tests))
-$(eval $(call BRIDGE_CARGO_MAKE,clean-test-artifacts,Removing cached test artifacts))
-$(eval $(call BRIDGE_CARGO_MAKE,install-test-tools,Installing cargo-nextest and cargo-llvm-cov))
+test-coverage-html: install-test-tools
+	$(ECHO_PREFIX) Generating HTML coverage report
+	@cargo llvm-cov clean --workspace
+	@cargo llvm-cov nextest --workspace --exclude frontend --lib --bins --html --output-dir test-results/coverage
+	@echo "Coverage report: test-results/coverage/html/index.html"
+
+clean-test-artifacts:
+	$(ECHO_PREFIX) Removing test reports
+	@rm -rf test-results
+
+install-test-tools:
+	@command -v cargo-nextest >/dev/null 2>&1 || cargo install --locked cargo-nextest
+	@command -v cargo-llvm-cov >/dev/null 2>&1 || cargo install --locked cargo-llvm-cov
 
 ## --- Tooling & maintenance ------------------------------------------------
 
 install-pkgs:
 	$(ECHO_PREFIX) Installing ${RUST_PKGS}
-	@cargo install ${RUST_PKGS}
+	@cargo install --locked ${RUST_PKGS}
 
 install-surrealdb:
 	$(ECHO_PREFIX) Installing SurrealDB
-	@if command -v surreal >/dev/null 2>&1; then \
-		echo "SurrealDB already installed: $$(surreal --version)"; \
-	else \
-		echo "Downloading SurrealDB v2.6.3..."; \
-		mkdir -p $(HOME)/.surrealdb; \
-		cd $(HOME)/.surrealdb && \
-		curl -sSL https://github.com/surrealdb/surrealdb/releases/download/v2.6.3/surreal-v2.6.3.linux-amd64.tgz -o surreal.tgz && \
-		tar -xzf surreal.tgz && \
-		chmod +x surreal && \
-		rm surreal.tgz && \
-		echo 'export PATH="$$HOME/.surrealdb:$$PATH"' >> $(HOME)/.bashrc || true; \
-		echo "SurrealDB installed. Add $(HOME)/.surrealdb to your PATH"; \
-	fi
+	@$(SCRIPTS_DIR)/install_surrealdb.sh
 
-$(eval $(call BRIDGE_CARGO_MAKE,upgrade,Upgrading workspace dependencies))
-$(eval $(call BRIDGE_CARGO_MAKE,security,Running cargo audit))
-$(eval $(call BRIDGE_CARGO_MAKE,outdated,Checking for out-of-date dependencies))
-$(eval $(call BRIDGE_CARGO_MAKE,sort,Sorting Cargo manifests))
-$(eval $(call BRIDGE_CARGO_MAKE,spellcheck,Running cargo spellcheck))
-$(eval $(call BRIDGE_CARGO_MAKE,udeps,Running cargo-udeps (nightly)))
-$(eval $(call BRIDGE_CARGO_MAKE,bloat,Inspecting binary bloat))
+# `cargo upgrade` comes from cargo-edit.
+upgrade:
+	$(ECHO_PREFIX) Upgrading workspace dependencies
+	@cargo upgrade
+	@cargo update
+
+# Fails on a vulnerability that .cargo/audit.toml does not accept with a reason.
+security:
+	$(ECHO_PREFIX) Checking dependencies for known vulnerabilities
+	@cargo audit
+
+outdated:
+	$(ECHO_PREFIX) Checking for out-of-date dependencies
+	@cargo outdated --workspace
+
+sort:
+	$(ECHO_PREFIX) Sorting Cargo manifests
+	@cargo sort --workspace
+
+spellcheck:
+	$(ECHO_PREFIX) Running cargo spellcheck
+	@cargo spellcheck fix
+
+# cargo-machete, because cargo-udeps needs a nightly compiler.
+udeps:
+	$(ECHO_PREFIX) Checking for unused dependencies
+	@cargo machete
+
+bloat:
+	$(ECHO_PREFIX) Inspecting the size of the server binary
+	@cargo bloat --release -p server
 
 lint-md:
 	$(ECHO_PREFIX) Linting Markdown
@@ -273,11 +259,11 @@ lint-md:
 
 precommit:
 	$(ECHO_PREFIX) Running pre-commit checks
-	@$(MAKE) fmt
+	@cargo fmt --all -- --check
 	@$(MAKE) lint
+	@$(MAKE) lint-tokens
 	@$(MAKE) lint-md
 	@./scripts/validate_migrations.sh
-	@./scripts/validate_ci_env.sh
 
 githooks:
 	$(ECHO_PREFIX) Installing git hooks
@@ -286,59 +272,43 @@ githooks:
 
 ## --- Database management --------------------------------------------------
 
-init-db:
-	$(ECHO_PREFIX) Initializing database users
-	@if [ -f "$(SCRIPTS_DIR)/ensure-db-ready.sh" ]; then \
-		bash $(SCRIPTS_DIR)/ensure-db-ready.sh; \
-	elif [ -f "$(SCRIPTS_DIR)/init-db.sh" ]; then \
-		bash $(SCRIPTS_DIR)/init-db.sh; \
-	else \
-		echo "No database initialization script found"; \
-		exit 1; \
-	fi
-
-start-db:
-	$(ECHO_PREFIX) Starting SurrealDB {background}
-	@test -f $(SCRIPTS_DIR)/ensure-db-ready.sh || { echo "Error: missing $(SCRIPTS_DIR)/ensure-db-ready.sh"; exit 1; }
-	@if [ -f .env ]; then \
-		export $$(grep -v '^#' .env | xargs) && bash $(SCRIPTS_DIR)/ensure-db-ready.sh; \
-	else \
-		bash $(SCRIPTS_DIR)/ensure-db-ready.sh; \
-	fi
+init-db start-db:
+	$(ECHO_PREFIX) Starting and initializing SurrealDB {background}
+	@if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
+	bash $(SCRIPTS_DIR)/ensure-db-ready.sh
 
 stop-db:
 	$(ECHO_PREFIX) Stopping SurrealDB processes
-	@test -f $(SCRIPTS_DIR)/stop-db.sh || { echo "Error: missing $(SCRIPTS_DIR)/stop-db.sh"; exit 1; }
 	@bash $(SCRIPTS_DIR)/stop-db.sh
 
 reset-db: stop-db
 	$(ECHO_PREFIX) Resetting database state
+	@if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
+	host=$${SURREAL_HOST:-127.0.0.1:8000}; \
+	if curl -fsS --max-time 5 "http://$$host/health" >/dev/null 2>&1; then \
+		echo "error: a database this checkout didn't start still runs at $$host. Stop it first." >&2; \
+		exit 1; \
+	fi
 	@rm -rf rustblog.db rustblog_test_*.db
 	@$(MAKE) start-db
 
 ## --- Development workflow -------------------------------------------------
 
-watch:
+# Calls `make` by name: make runs any line with the variable MAKE even under -n.
+watch: start-db
 	$(ECHO_PREFIX) Starting development watch {Ctrl+C to stop}
-	@set -e; \
-	$(MAKE) start-db; \
-	trap 'echo "Stopping..."; $(MAKE) teardown; exit 0' INT TERM; \
-	cargo leptos watch; \
-	$(MAKE) teardown
+	@trap 'make --no-print-directory teardown' EXIT; trap 'exit 0' INT TERM; \
+	if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
+	cargo leptos watch
 
+# Other programs also use port 3002, so this only stops cargo-leptos there.
 teardown:
 	$(ECHO_PREFIX) Stopping development processes
-	@echo "Killing any processes on reload port 3002..."
-	@if command -v lsof >/dev/null 2>&1; then \
-		lsof -ti:3002 | xargs -r kill 2>/dev/null || true; \
-	elif command -v fuser >/dev/null 2>&1; then \
-		fuser -k 3002/tcp 2>/dev/null || true; \
-	elif command -v ss >/dev/null 2>&1; then \
-		pid=$$(ss -ltnp "sport = :3002" 2>/dev/null | grep -oP 'pid=\K[0-9]+' | head -1); \
-		if [ -n "$$pid" ]; then kill "$$pid" 2>/dev/null || true; fi; \
-	fi
+	@for pid in $$(lsof -tiTCP:3002 -sTCP:LISTEN 2>/dev/null || fuser 3002/tcp 2>/dev/null); do \
+		if [ "$$(ps -o comm= -p "$$pid")" = "cargo-leptos" ]; then kill "$$pid"; fi; \
+	done
 	@echo "Stopping database processes..."
-	@$(MAKE) -s stop-db 2>/dev/null || true
+	@bash $(SCRIPTS_DIR)/stop-db.sh
 	@echo "Development processes stopped"
 
 server:
@@ -351,39 +321,13 @@ server-release:
 
 ## --- Validation -----------------------------------------------------------
 
-validate: fmt lint test
+validate: fmt lint lint-tokens test
 	$(ECHO_PREFIX) Validating $(PROJECT) for PR submission
 	@echo "Running security scans..."
-	@if [ -f "$(SCRIPTS_DIR)/run_secret_scan.sh" ]; then chmod +x $(SCRIPTS_DIR)/run_secret_scan.sh && $(SCRIPTS_DIR)/run_secret_scan.sh; else echo "Note: Secret scan script not found"; fi
-	@echo "Running security audit..."
-	@if command -v cargo-audit >/dev/null 2>&1; then \
-		cargo audit --no-fetch --deny warnings --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2024-0320 || echo "Warning: Security audit found issues"; \
-	else \
-		echo "Note: cargo-audit not installed; skipping security audit"; \
-	fi
-	@echo "Checking for unused dependencies..."
-	@if command -v cargo-udeps >/dev/null 2>&1; then \
-		if rustup toolchain list | grep -q '^nightly'; then \
-			cargo +nightly udeps --all-targets || echo "Warning: Unused dependencies found"; \
-		else \
-			echo "Note: nightly toolchain not installed; skipping unused dependency check"; \
-		fi; \
-	else \
-		echo "Note: cargo-udeps not installed; skipping unused dependency check"; \
-	fi
-	@echo "Building release profile..."
-	@cargo build --workspace --profile server
+	@$(SCRIPTS_DIR)/run_secret_scan.sh
+	@$(MAKE) security
+	@echo "Building release..."
+	@$(MAKE) build-release
 	@echo "Running test coverage..."
-	@if command -v cargo-llvm-cov >/dev/null 2>&1 && command -v cargo-nextest >/dev/null 2>&1; then \
-		mkdir -p test-results/coverage/html; \
-		echo "Cleaning previous coverage data..."; \
-		cargo llvm-cov clean --workspace >/dev/null 2>&1 || true; \
-		if cargo llvm-cov nextest --workspace --lib --bins --exclude server_integration_tests --html --output-dir test-results/coverage/html 2>&1 | grep -v "functions have mismatched data"; then \
-			echo "Coverage report available at: test-results/coverage/html/index.html"; \
-		else \
-			echo "Warning: cargo llvm-cov nextest failed; skipping coverage report generation"; \
-		fi; \
-	else \
-		echo "Note: cargo-llvm-cov or cargo-nextest not installed; skipping coverage report generation"; \
-	fi
+	@$(MAKE) test-coverage-html
 	@echo "Validation complete"

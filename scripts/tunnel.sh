@@ -2,11 +2,18 @@
 # SSH tunnel wrapper for SurrealDB connectivity.
 # Establishes a persistent tunnel to the SurrealDB droplet via autossh,
 # then starts the blog application with SURREAL_ADDRESS pointing to the tunnel.
+#
+# With TUNNEL_HOST set, these are required and the script exits without them:
+#   SSH_KNOWN_HOSTS    the droplet's host key as a known_hosts line. Take it from
+#                      `ssh-keyscan -p PORT HOST` and compare it with
+#                      /etc/ssh/ssh_host_ed25519_key.pub on the droplet.
+#   TUNNEL_KEY_B64     the private key in base64, or TUNNEL_KEY_SECRET as is.
 
 TUNNEL_HOST="${TUNNEL_HOST:-}"
 TUNNEL_PORT="${TUNNEL_PORT:-22}"
 TUNNEL_USER="${TUNNEL_USER:-root}"
 TUNNEL_KEY="/app/secrets/tunnel_key"
+KNOWN_HOSTS="/app/secrets/known_hosts"
 REMOTE_PORT="${REMOTE_PORT:-8000}"
 LOCAL_PORT="${LOCAL_PORT:-9000}"
 
@@ -18,34 +25,36 @@ if [ -z "$TUNNEL_HOST" ]; then
     exec /app/blog
 fi
 
-# Write SSH key from environment to file
-# Supports both base64-encoded (TUNNEL_KEY_B64) and raw (TUNNEL_KEY_SECRET) formats.
-# DO App Platform may strip newlines from env vars, so base64 is preferred.
-if [ -n "${TUNNEL_KEY_B64:-}" ]; then
-    mkdir -p /app/secrets
-    echo "$TUNNEL_KEY_B64" | base64 -d > "$TUNNEL_KEY"
-    chmod 600 "$TUNNEL_KEY"
-    unset TUNNEL_KEY_B64
-    echo "SSH key decoded from base64 to $TUNNEL_KEY"
-elif [ -n "${TUNNEL_KEY_SECRET:-}" ]; then
-    mkdir -p /app/secrets
-    # Use printf to write key content; trailing newline added explicitly
-    printf '%s\n' "$TUNNEL_KEY_SECRET" > "$TUNNEL_KEY"
-    chmod 600 "$TUNNEL_KEY"
-    unset TUNNEL_KEY_SECRET
-    echo "SSH key written to $TUNNEL_KEY"
-else
-    echo "ERROR: No TUNNEL_KEY_B64 or TUNNEL_KEY_SECRET set"
-    exec /app/blog
+# Without the host key, anyone who can answer for TUNNEL_HOST could read the
+# database password sent through the tunnel.
+if [ -z "${SSH_KNOWN_HOSTS:-}" ]; then
+    echo "ERROR: TUNNEL_HOST is set but SSH_KNOWN_HOSTS is not; refusing to connect" >&2
+    exit 1
 fi
 
-# Debug: verify key is valid
-key_lines=$(wc -l < "$TUNNEL_KEY")
-echo "Key file has $key_lines lines"
-head -1 "$TUNNEL_KEY"
+umask 077
+mkdir -p /app/secrets
+printf '%s\n' "$SSH_KNOWN_HOSTS" > "$KNOWN_HOSTS"
 
-# Create SSH directory for appuser
-mkdir -p ~/.ssh 2>/dev/null || true
+# DO App Platform may strip newlines from env vars, so base64 is preferred.
+if [ -n "${TUNNEL_KEY_B64:-}" ]; then
+    if ! printf '%s' "$TUNNEL_KEY_B64" | base64 -d > "$TUNNEL_KEY"; then
+        echo "ERROR: TUNNEL_KEY_B64 is not valid base64" >&2
+        exit 1
+    fi
+elif [ -n "${TUNNEL_KEY_SECRET:-}" ]; then
+    printf '%s\n' "$TUNNEL_KEY_SECRET" > "$TUNNEL_KEY"
+else
+    echo "ERROR: TUNNEL_HOST is set but neither TUNNEL_KEY_B64 nor TUNNEL_KEY_SECRET is" >&2
+    exit 1
+fi
+unset TUNNEL_KEY_B64 TUNNEL_KEY_SECRET
+
+# Never print any part of the key: without newlines its first line is all of it.
+if ! ssh-keygen -y -P "" -f "$TUNNEL_KEY" > /dev/null 2>&1; then
+    echo "ERROR: the tunnel key is not a usable private key without a passphrase" >&2
+    exit 1
+fi
 
 echo "Starting SSH tunnel: localhost:${LOCAL_PORT} -> ${TUNNEL_HOST}:${REMOTE_PORT}"
 
@@ -61,8 +70,8 @@ ssh -v -N -n \
     -i "$TUNNEL_KEY" \
     -p "$TUNNEL_PORT" \
     -L "${PREFLIGHT_LOCAL}:localhost:${REMOTE_PORT}" \
-    -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null \
+    -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \
     -o BatchMode=yes \
     -o ConnectTimeout=10 \
     -o ExitOnForwardFailure=yes \
@@ -91,7 +100,7 @@ sed 's/^/[preflight] /' "$PREFLIGHT_LOG" 2>/dev/null | tail -20
 echo "=== SSH PREFLIGHT END (ok=${preflight_ok}) ==="
 
 if [ "$preflight_ok" -ne 1 ]; then
-    echo "ERROR: SSH preflight port-forward failed. Starting app without tunnel (expect HTTP 504 until next deploy)."
+    echo "ERROR: SSH preflight port-forward failed. Starting app without tunnel (expect HTTP 503 until next deploy)."
     exec /app/blog
 fi
 
@@ -102,8 +111,8 @@ autossh -f -N \
     -i "$TUNNEL_KEY" \
     -L "${LOCAL_PORT}:localhost:${REMOTE_PORT}" \
     -p "$TUNNEL_PORT" \
-    -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null \
+    -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \
     -o ServerAliveInterval=15 \
     -o ServerAliveCountMax=3 \
     -o ExitOnForwardFailure=yes \

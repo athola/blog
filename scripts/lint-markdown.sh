@@ -12,7 +12,7 @@ CACHE_DIR="$REPO_ROOT/.cache/npm"
 mkdir -p "$CACHE_DIR"
 export NPM_CONFIG_CACHE="$CACHE_DIR"
 
-CMD=(npx --yes markdownlint-cli2@0.15.0)
+CMD=(npx --yes markdownlint-cli2@0.25.0)
 PATTERNS=(
   "**/*.md"
   "!target/**"

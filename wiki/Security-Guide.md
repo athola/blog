@@ -1,60 +1,49 @@
 # Security Guide
 
-This document provides a detailed overview of the security measures implemented in the blog engine.
+To report a vulnerability, see the [Security Policy](../SECURITY.md).
 
-## Reporting a Vulnerability
+## Application
 
-Report any security vulnerabilities by emailing details to [alexthola@gmail.com](mailto:alexthola@gmail.com). **Do not create a public GitHub issue.**
+-   **Security headers**: `server/src/security.rs` adds them to every response. The content security policy allows only this site's own scripts and fonts, but it still allows inline scripts, which Leptos needs. With `RUST_ENV=production` browsers are also told to use HTTPS for a year.
+-   **Rate limit**: Each address may make 100 requests a minute, and send the contact form 10 times in 10 minutes. After that it gets 429 with `Retry-After`. Files under `/pkg`, `/public` and `/fonts` are not counted. The counts are kept in memory, per instance.
+-   **Text on pages**: Leptos escapes text. Post bodies are the exception: they are inserted as HTML, so only people you trust may write posts.
+-   **Queries**: Values are always passed as parameters, never pasted into a query.
+-   **Unpublished posts**: No page, feed or endpoint shows them. The note that announced a post stays when you take the post back. Remove it with `DELETE activity WHERE source = "https://alexthola.com/post/<slug>"`.
+-   **Creating notes over HTTP**: `/api/activities/create` needs the key in `ACTIVITY_API_KEY`. Without that setting every request is refused.
+-   **Messages to visitors**: A failed query or a failed mail is logged. The visitor gets a fixed text.
 
-Refer to the main [Security Policy](../SECURITY.md) for more information.
+## Database
 
-## Application Security
+The app reaches SurrealDB over public HTTPS at `db.<domain>:8443`, through Caddy
+on the droplet. **Anyone can reach that port, so the SurrealDB password is what
+protects the data.** Generate it with `openssl rand -base64 32`, and change it
+if it may have leaked.
 
--   **Content Security Policy (CSP)**: A strict CSP is enforced via Axum middleware (defined in `server/src/security.rs`). This mitigates XSS risks by restricting which resources can be loaded.
--   **Rate Limiting**: An in-memory rate limiter is used to block IP addresses that make more than 100 requests per minute, preventing simple denial-of-service attacks.
--   **XSS Protection**: Leptos provides built-in XSS protection by automatically escaping all rendered data.
--   **SQL Injection Prevention**: All database queries are parameterized to prevent SQL injection attacks.
+SurrealDB itself listens on `127.0.0.1:8000`, and `ufw` opens only SSH, port 80
+for certificates, and 8443. [`DEPLOYMENT.md`](../DEPLOYMENT.md) has the commands.
 
-## Database Security
+Droplet backups are weekly on the plan in that guide. Make your own with
+`surreal export` before a risky change.
 
--   **Network Isolation**: The database runs on a separate Droplet and is only accessible from the application server over a private VPC network. A `ufw` firewall blocks all other external traffic.
--   **Strong Authentication**: The production database is secured with a 32-character randomly generated password.
--   **Automated Backups**: Daily backups of the database are automatically created with a 30-day retention policy.
+## Secrets
 
-## Secrets Management
+Local settings go in `.env`, which Git ignores. Production settings are encrypted
+variables in App Platform. `.env.example` explains them.
 
--   **No Secrets in Git**: The repository does not contain any secrets. For local development, secrets are stored in a `.env` file, which is included in `.gitignore`. In production, they are managed as encrypted environment variables in the DigitalOcean App Platform.
--   **Automated Scanning**: Every commit is scanned for secrets by Gitleaks, Semgrep, and TruffleHog as part of the CI pipeline. A discovered secret will fail the build and block any deployment.
+`secrets-scan.yml` runs [gitleaks](https://github.com/gitleaks/gitleaks) over the
+whole history on every pull request, on `master` and weekly. Run the same scan
+with `./scripts/run_secret_scan.sh`. A secret that was pushed must be replaced;
+removing the commit is not enough.
 
-## Dependency Security
+## Dependencies
 
--   **Vulnerability Scanning**: Dependencies are scanned for known vulnerabilities weekly using `cargo audit` and Dependabot.
--   **Alerting**: Critical CVEs trigger immediate alerts, ensuring prompt attention.
--   **Patching Policy**: Critical vulnerabilities are patched within 24 hours of being identified; high-severity vulnerabilities are addressed within one week.
+`audit.yml` runs `cargo audit` when `Cargo.lock` changes and weekly. A known
+vulnerability fails it unless `.cargo/audit.toml` lists it with the reason it
+does not apply. Run it with `make security`.
 
-## CI/CD Security
+## What CI does not do
 
-The CI/CD pipeline acts as a security gate:
-1.  **Secret Scan First**: The first step of every pipeline run is a comprehensive secret scan. A failure here stops the process immediately.
-2.  **Build and Test Gate**: Code is only built and tested if the secret scan passes.
-3.  **Conditional Deployment**: The application is only deployed to production if all prior security scans, tests, and checks pass on the `master` branch.
-
-The `master` branch is protected, requiring pull request reviews and passing CI checks before merging.
-
-## Infrastructure Security
-
--   **Managed Platform**: The application is deployed on the DigitalOcean App Platform, which handles OS patching, DDoS protection, and underlying network security.
--   **Firewall Management**: The primary infrastructure responsibility is maintaining the database Droplet's firewall. It is configured to block all traffic except for SSH and database connections from the app server's private VPC IP.
-
-## Security Checklist
-
-This checklist is verified before every deployment.
-
--   [x] SSL/TLS is active and enforces HTTPS.
--   [x] Strong, unique passwords are used for the database.
--   [x] The database is only accessible from the app's private IP address.
--   [x] All secrets are stored as encrypted environment variables.
--   [x] Rate limiting is enabled on public endpoints.
--   [x] Automated database backups are configured and functional.
--   [x] Secret scanning passes on the latest commit.
--   [x] Dependencies have been audited for new CVEs.
+DigitalOcean deploys every push to `master` by itself. The GitHub workflows run
+alongside and **do not stop a deployment**. To make them count, require their
+checks on `master` in the repository settings, so that nothing reaches the branch
+without them.

@@ -1,0 +1,31 @@
+name: App Settings
+
+# Applies .do/app.yaml to the live app. DigitalOcean deploys new code by itself,
+# but never reads that file again.
+on:
+  push:
+    branches: [ "master" ]
+    paths:
+      - '.do/app.yaml'
+      - 'scripts/merge_app_spec.py'
+      - '.github/workflows/app-settings.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  apply:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Apply .do/app.yaml
+        run: ./scripts/apply_app_settings.sh

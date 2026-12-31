@@ -1,113 +1,39 @@
-# GitHub Actions Workflows
+# Workflows
 
-This directory contains GitHub Actions workflows that automate various CI/CD tasks for the blog project.
+| File | Runs on | What it checks |
+|------|---------|----------------|
+| `rust.yml` | Pull requests and `master`, when code, migrations, styles or static files change | Formatting, clippy, every test in debug mode and most in release mode, coverage, WASM size |
+| `docker-build-test.yml` | Pull requests and `master`, when something in the image changes | Lints and scans the Dockerfile, builds the image, runs it as App Platform does and opens it in a browser |
+| `ci-docker-pr.yml` | Pull requests that change the Dockerfile or a `Cargo.toml` | In seconds: that the Dockerfile copies every crate and installs what the build needs |
+| `migrations.yml` | Pull requests and `master`, when migrations or their scripts change | Syntax of `migrations/*.surql`, an upgrade of a database with old rows, an update of the database server from 2.6.5, and the migration tests |
+| `app-settings.yml` | `master`, when `.do/app.yaml` changes, or by hand | Nothing: it applies the settings to the live app, see `DEPLOYMENT.md` |
+| `markdown.yml` | Pull requests and `master`, when Markdown changes | `make lint-md` |
+| `secrets-scan.yml` | Every pull request, `master`, weekly | gitleaks over the whole history |
+| `audit.yml` | Changes to `Cargo.lock`, weekly | `cargo audit` |
+| `pr-size-check.yml` | Pull requests | Comments when one has 2000 lines or more |
+| `claude.yml`, `claude-code-review.yml` | Mentions, and pull requests by other people | Claude's answers and reviews |
 
-## Workflows Overview
+**None of these stops a deployment.** DigitalOcean deploys every push to
+the branch in the live settings by itself, which `.do/app.yaml` sets to `master`. To keep failing code off `master`, require checks in the
+repository settings. Most of these only run when certain files change, and a
+required check that doesn't run blocks the pull request for good. So require only
+the ones that always run, or take the `paths` filter out of the others first.
 
-### 1. `docker-build-test.yml`
+GitHub turns off a scheduled workflow after 60 days without activity in the
+repository, and then its other triggers stop too. Turn it back on under
+**Actions**.
 
-**Purpose**: Tests Docker builds to ensure they work for DigitalOcean deployment.
+`actions/setup-rust` and `actions/install-surrealdb` hold the steps several jobs
+share. Third-party actions are pinned to a commit, with the version in a comment.
+Dependabot opens one pull request a month to update them.
 
-**Triggers**:
-- Pull requests (when Dockerfile or related files change)
-- Pushes to master/main/develop branches
+## When the image test fails
 
-**Jobs**:
-1. **dockerfile-lint**: Uses Hadolint to check Dockerfile best practices
-2. **dockerfile-security**: Scans Dockerfile for security vulnerabilities with Trivy
-3. **docker-build**: Builds the Docker image to verify it compiles correctly
-4. **docker-build-production**: Builds and tests the production image
-5. **deploy-test**: Validates DigitalOcean app.yaml configuration
-6. **build-summary**: Provides a summary of all build results
+Run it locally:
 
-### 2. `ci-docker-pr.yml`
+```bash
+docker build -t blog .
+scripts/test_image.sh blog
+```
 
-**Purpose**: Fast CI checks for PRs that affect Docker builds.
-
-**Triggers**:
-- Pull requests (when Dockerfile or Cargo files change)
-
-**Jobs**:
-1. **rust-test**: Runs Rust compilation, formatting, clippy, and tests
-2. **verify-docker-cargo**: Ensures Dockerfile copies all workspace members
-3. **docker-file-checks**: Validates Dockerfile for required dependencies
-4. **ci-summary**: Summarizes CI results
-
-### 3. `rust.yml`
-
-**Purpose**: Comprehensive Rust testing and validation.
-
-**Triggers**:
-- Pull requests
-- Pushes to main branches
-
-### 4. `deploy.yml`
-
-**Purpose**: Handles deployment to production.
-
-**Triggers**:
-- Push to master branch
-
-## How the Workflows Prevent Deployment Issues
-
-### Pre-merge Validation
-- **Rust compilation**: Catches code errors before they reach Docker
-- **Dockerfile linting**: Ensures Docker follows best practices
-- **Security scanning**: Identifies vulnerabilities early
-- **Workspace alignment**: Verifies all workspace members are included in Docker
-
-### Docker-specific Checks
-- **Required dependencies**: Ensures clang and other build tools are present
-- **Ring crate compatibility**: Specifically checks for clang (required for ring)
-- **DigitalOcean compatibility**: Validates DO-specific requirements
-- **Multi-stage build**: Ensures production image works correctly
-
-### Production Readiness
-- **Health checks**: Verifies the application starts and responds
-- **Port exposure**: Confirms correct port (8080) is exposed
-- **Non-root user**: Ensures security best practices
-- **Environment variables**: Tests required env vars are handled
-
-## Best Practices Implemented
-
-1. **Fast feedback**: Quick CI runs on every PR
-2. **Comprehensive testing**: Full Docker build on critical paths
-3. **Caching**: Uses GitHub Actions cache for faster builds
-4. **Security**: Includes vulnerability scanning
-5. **Clear reporting**: Summarizes results in PR checks
-6. **Parallel execution**: Runs jobs in parallel when possible
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Clang not found**
-   - Ensure `clang` is installed in Dockerfile
-   - Check that `CC=clang` environment variable is set
-
-2. **Workspace member not found**
-   - Verify all workspace members are copied in Dockerfile
-   - Check both source and Cargo.toml files are copied
-
-3. **Health check failures**
-   - Verify the health check endpoint exists
-   - Check that the application starts within the timeout
-
-4. **Security scan failures**
-   - Review Trivy scan results
-   - Update dependencies if vulnerabilities are found
-
-## Workflow Dependencies
-
-The workflows depend on the following files:
-- `Dockerfile`: Main Docker configuration
-- `.do/app.yaml`: DigitalOcean configuration
-- `Cargo.toml` & `Cargo.lock`: Rust dependencies
-- All workspace member directories
-
-## Permissions Required
-
-The workflows require the following GitHub token permissions:
-- `contents: read` (default)
-- `packages: write` (for container registry)
-- `security-events: write` (for security scan results)
+It prints the logs of the site and the database when it fails.

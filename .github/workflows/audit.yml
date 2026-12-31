@@ -1,0 +1,45 @@
+name: Dependency Audit
+
+# Separate from the Rust workflow so that a newly published advisory fails this
+# job and not every pull request.
+on:
+  pull_request:
+    branches: [ "master" ]
+    paths: &paths
+      - "Cargo.lock"
+      - ".cargo/audit.toml"
+      - ".github/workflows/audit.yml"
+  push:
+    branches: [ "master" ]
+    paths: *paths
+  schedule:
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+    - name: Install cargo-audit
+      env:
+        VERSION: 0.23.0
+        SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+      run: |
+        name="cargo-audit-x86_64-unknown-linux-musl-v${VERSION}"
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -O "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${VERSION}/${name}.tgz"
+        echo "${SHA256}  ${name}.tgz" | sha256sum --check
+        tar -xzf "${name}.tgz"
+        echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+    # Fails on a vulnerability that .cargo/audit.toml does not accept with a reason.
+    # Unmaintained and yanked packages are only listed.
+    - name: Audit dependencies
+      run: cargo-audit audit

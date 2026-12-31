@@ -5,62 +5,53 @@ version.workspace = true
 authors.workspace = true
 license.workspace = true
 description.workspace = true
-homepage.workspace = true
 repository.workspace = true
 documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
 edition.workspace = true
-build = "build.rs"
 
-[package.metadata.cargo-udeps.ignore]
-normal = ["getrandom"]
+# Listed explicitly because the Docker build does not copy tests/, and cargo
+# rejects a package in which it finds no targets.
+[[test]]
+name = "migration_core_tests"
+path = "tests/migration_core_tests.rs"
+
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["app", "frontend", "markdown", "server", "shared_utils"]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.2.0"
 authors = ["Alex Thola <alexthola@gmail.com>"]
 license = "AGPL-3.0-or-later"
 description = "A public webblog"
-homepage = "https://github.com/athola/blog"
 repository = "https://github.com/athola/blog"
-readme = "https://github.com/athola/blog/README.md"
 documentation = "https://github.com/athola/blog/docs"
 keywords = ["axum", "blog", "leptos", "web", "website"]
 categories = ["website"]
-edition = "2021"
+edition = "2024"
 
 [workspace.dependencies]
-axum = { version = "0.8.7", features = ["macros"] }
-backoff = { version = "0.4", features = ["tokio"] }
-cargo-llvm-cov = "0.6"
-
-# Test reporting dependencies
-cargo-nextest = "0.9"
-cfg-if = "1"
-chrono = "0.4.44"
-leptos = { version = "0.8.15", features = ["rustls", "nightly"], default-features = false }
-leptos_axum = "0.8.7"
-leptos_meta = "0.8.5"
-leptos_router = { version = "0.8.11", features = ["nightly"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-serde = { version = "1.0.226", features = ["derive"] }
-serde_json = "1.0"
+axum = { version = "0.8.9", features = ["macros"] }
+chrono = "0.4.46"
+# Needs 0.8.21 or later, where https://github.com/leptos-rs/leptos/pull/4853 fixed a
+# race that left some server-rendered pages loading forever.
+leptos = { version = "0.8.23", features = ["rustls"], default-features = false }
+leptos_axum = "0.8.10"
+leptos_meta = "0.8.7"
+leptos_router = "0.8.17"
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "query", "rustls"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
 shared_utils = { path = "shared_utils" }
-surrealdb = { version = "3.0.5", features = ["protocol-http", "kv-mem"] }
-tokio-retry = "0.3"
-tracing = "0.1"
+surrealdb = { version = "4.1.6", default-features = false }
+tokio = "1.55.1"
+tokio-retry = "0.3.2"
+tracing = "0.1.45"
 
-# Integration test dependencies
-uuid = { version = "1.22", features = ["v4"] }
-
-# The name used by wasm-bindgen/cargo-leptos for the JS wrapper file. It should
-# be the same as the `name` field in the manifest of the `frontend` package. This
-# will probably be the same as the `name` field in the root manifest.
 [[workspace.metadata.leptos]]
-# This name is used for the WASM, JS, and CSS file names.
+# Selects this site with `cargo leptos --project`.
 name = "blog"
 
 # The package in the workspace which contains the server binary (binary crate)
@@ -69,9 +60,7 @@ bin-package = "server"
 # The package in the workspace that contains the frontend wasm binary (library crate)
 lib-package = "frontend"
 
-# The name used by wasm-bindgen/cargo-leptos for the JS wrapper file. It should
-# be the same as the `name` field in the manifest of the `frontend` package. This
-# will probably be the same as the `name` field in the root manifest.
+# Base name of the generated JS, WASM and CSS files.
 output-name = "blog"
 
 # The site root folder is where cargo-leptos generate all output. WARNING: all content of this folder will be erased on a rebuild. Use it in your server setup.
@@ -81,8 +70,8 @@ site-root = "target/site"
 # Defaults to pkg
 site-pkg-dir = "pkg"
 
-# [Optional] The source CSS file. If it ends with .sass or .scss then it will be compiled by dart-sass into CSS.
-# The CSS is optimized by Lightning CSS before being written to <site-root>/<site-pkg>/app.css.
+# Tailwind v4 input. Compiled to <site-root>/<site-pkg-dir>/blog.css, with a hash of
+# the content in the name when hash-files is on.
 tailwind-input-file = "style/tailwind.css"
 
 # [Optional] Files in the asset-dir will be copied to the site-root directory
@@ -94,70 +83,22 @@ site-addr = "127.0.0.1:3007"
 # The port to use for automatic reload monitoring
 reload-port = 3002
 
-# [Optional] Command to use when running end2end tests. It will run in the end2end dir.
-#   [Windows] for non-WSL use "npx.cmd playwright test"
-#   This binary name can be checked in Powershell with Get-Command npx
-end2end-cmd = "npx playwright test"
-end2end-dir = "end2end"
-
 #  The browserlist query used for optimizing the CSS.
 browserquery = "defaults"
 
 # Enable content hashing for static assets (JS, WASM, CSS) for cache busting.
-# This must match the LEPTOS_HASH_FILES=true flag used during Docker builds.
+# LEPTOS_HASH_FILES overrides it, both when building and when running.
 hash-files = true
 
-# Set by cargo-leptos watch when building with that tool. Controls whether autoreload JS will be included in the head
-watch = false
-
-# The environment Leptos will run in, usually either "DEV" or "PROD"
-env = "DEV"
-
-# The features to use when compiling the bin target
-#
-# Optional. Can be over-ridden with the command line parameter --bin-features
-bin-features = []
-
-# If the --no-default-features flag should be used when compiling the bin target
-#
-# Optional. Defaults to false.
 bin-default-features = false
-
-# The features to use when compiling the lib target
-#
-# Optional. Can be over-ridden with the command line parameter --lib-features
-lib-features = []
-
-# If the --no-default-features flag should be used when compiling the lib target
-#
-# Optional. Defaults to false.
 lib-default-features = false
 
-# The profile to use for the lib target when compiling for release
-#
-# Optional. Defaults to "release".
+# Makes the WASM small. The profile is at the end of this file.
 lib-profile-release = "wasm-release"
 
-[features]
-ci = []
-
-[dependencies]
-
 [dev-dependencies]
-app = { path = "app" }
-chrono = { workspace = true }
-leptos = { workspace = true, features = ["ssr"] }
-lettre = { version = "0.11.19", default-features = false, features = ["builder", "smtp-transport", "rustls-tls", "tokio1", "tokio1-rustls-tls"] }
-markdown = { path = "markdown", default-features = false, features = ["ssr"] }
-once_cell = "1.21.3"
-reqwest.workspace = true
-serde = { version = "1.0.226", features = ["derive"] }
-serde_json = "1.0"
-surrealdb = { workspace = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
-tokio-retry = { workspace = true }
-tracing = { workspace = true }
-uuid = { workspace = true }
+surrealdb = { workspace = true, features = ["kv-mem"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 # Defines a size-optimized profile for the WASM bundle in release mode
 [profile.wasm-release]
@@ -170,20 +111,3 @@ codegen-units = 1
 inherits = "release"
 opt-level = 2
 lto = "thin"
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)', 'cfg(feature, values("ci"))'] }
-
-# SurrealDB migration test suite
-
-[[test]]
-name = "migration_core_tests"
-path = "tests/migration_core_tests.rs"
-
-[[test]]
-name = "schema_evolution_tests"
-path = "tests/schema_evolution_tests.rs"
-
-[[test]]
-name = "activity_feed_tests"
-path = "tests/activity_feed_tests.rs"

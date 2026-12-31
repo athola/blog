@@ -1,713 +1,498 @@
-use std::sync::Arc;
-use tokio::sync::OnceCell;
+//! Runs the files in `migrations/` against an in-memory SurrealDB and checks
+//! the behavior they define: constraints, defaults, indexes and events.
+#![allow(clippy::result_large_err)]
 
-mod harness;
-use harness::{MigrationTestFramework, RollbackTestCapability, TestDataBuilder};
+use surrealdb::engine::local::{Db, Mem};
+use surrealdb::opt::auth::Record;
+use surrealdb::types::{Object, SurrealValue, Value};
+use surrealdb::{IndexedResults, Surreal};
 
-/// Core migration functionality tests for SurrealDB schema management
-///
-///
-/// This test suite validates:
-/// - Migration chain execution and performance
-/// - Batch data operations and schema evolution
-/// - Constraint validation and rollback scenarios
-/// - High-volume operations and stress testing
-#[cfg(test)]
+#[derive(Debug, PartialEq, SurrealValue)]
+struct ActivityRow {
+    content: String,
+    tags: Vec<String>,
+    source: Option<String>,
+}
+
+/// Contents of every migration, in the order they are applied.
+fn migrations() -> Vec<String> {
+    let mut paths: Vec<_> = std::fs::read_dir("migrations")
+        .expect("migrations directory")
+        .map(|entry| entry.expect("directory entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "surql"))
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| std::fs::read_to_string(path).expect("readable migration"))
+        .collect()
+}
+
+async fn empty_db() -> Surreal<Db> {
+    let db = Surreal::new::<Mem>(()).await.expect("in-memory database");
+    db.use_ns("test").use_db("test").await.expect("namespace");
+    // As in scripts/apply_migrations.sh, which says why.
+    run(&db, "ALTER DATABASE test COMPATIBILITY 3").await;
+    db
+}
+
+/// Runs a query and fails the test if any statement in it errors.
+async fn run(db: &Surreal<Db>, query: impl Into<String>) -> IndexedResults {
+    let query = query.into();
+    db.query(query.clone())
+        .await
+        .and_then(IndexedResults::check)
+        .unwrap_or_else(|e| panic!("query failed: {e}\n{query}"))
+}
+
+async fn is_rejected(db: &Surreal<Db>, query: &str) -> bool {
+    db.query(query.to_string())
+        .await
+        .and_then(IndexedResults::check)
+        .is_err()
+}
+
+/// A fully migrated database holding one author, `author:ada`.
+async fn migrated_db() -> Surreal<Db> {
+    let db = empty_db().await;
+    for migration in migrations() {
+        run(&db, migration).await;
+    }
+    run(
+        &db,
+        "CREATE author:ada SET name = 'Ada', email = 'ada@example.com'",
+    )
+    .await;
+    db
+}
+
+/// `CREATE` statement for a post by `author:ada`, with `extra` assignments.
+fn create_post(id: &str, title: &str, extra: &str) -> String {
+    format!(
+        "CREATE post:{id} SET title = '{title}', summary = 'Summary', body = 'Body', \
+         tags = ['test'], author = author:ada {extra}"
+    )
+}
+
+async fn activities(db: &Surreal<Db>) -> Vec<ActivityRow> {
+    run(
+        db,
+        "SELECT content, tags, source, created_at FROM activity ORDER BY created_at ASC",
+    )
+    .await
+    .take(0)
+    .expect("activity rows")
+}
+
+async fn int(db: &Surreal<Db>, query: &str) -> Option<i64> {
+    run(db, query).await.take(0).expect("integer value")
+}
+
+async fn string(db: &Surreal<Db>, query: &str) -> Option<String> {
+    run(db, query).await.take(0).expect("string value")
+}
+
 mod migration_core_tests {
     use super::*;
-    use serde::Deserialize;
-    use surrealdb::sql::Thing;
 
-    /// Shared test database for performance optimization
-    static SHARED_DB: OnceCell<Arc<MigrationTestFramework>> = OnceCell::const_new();
-
-    async fn get_test_db() -> Arc<MigrationTestFramework> {
-        SHARED_DB
-            .get_or_init(|| async { Arc::new(MigrationTestFramework::new().await.unwrap()) })
-            .await
-            .clone()
-    }
-
-    /// Test core migration functionality with performance benchmarking
     #[tokio::test]
-    async fn test_migration_chain_performance() {
-        let db = get_test_db().await;
-        let start = std::time::Instant::now();
-
-        // Reset and apply full migration chain
-        db.reset_database().await.unwrap();
-
-        let mut temp_db = MigrationTestFramework::new().await.unwrap();
-        temp_db
-            .apply_cached_migrations(&["initial", "indexes", "comments"])
-            .await
-            .unwrap();
-
-        let migration_time = start.elapsed();
-
-        // Performance assertion - migrations should complete quickly
-        assert!(
-            migration_time.as_millis() < 1000,
-            "Migration chain took too long: {:?}",
-            migration_time
-        );
-
-        // Verify all expected tables exist
-        assert!(temp_db.verify_table_exists("author").await.unwrap());
-        assert!(temp_db.verify_table_exists("post").await.unwrap());
-        assert!(temp_db.verify_table_exists("comment").await.unwrap());
-    }
-
-    /// Test batch data operations with performance validation
-    #[tokio::test]
-    async fn test_batch_operations_performance() {
-        let mut db = MigrationTestFramework::new().await.unwrap();
-        db.apply_cached_migrations(&["initial", "indexes"])
-            .await
-            .unwrap();
-        db.setup_complete_testing().await.unwrap();
-
-        let start = std::time::Instant::now();
-
-        // Use the working pattern from utility test
-        db.insert_basic_test_data().await.unwrap();
-
-        // Create additional test data using individual operations (proven to work)
-        db.create_test_author("author:batch1", "Batch User 1", "batch1@example.com")
-            .await
-            .unwrap();
-        db.create_test_author("author:batch2", "Batch User 2", "batch2@example.com")
-            .await
-            .unwrap();
-
-        let batch_time = start.elapsed();
-
-        // Performance validation
-        assert!(
-            batch_time.as_millis() < 500,
-            "Operations took too long: {:?}",
-            batch_time
-        );
-
-        // Verify data using the working query pattern
-        let test_name = db.query_field_string("author:test", "name").await.unwrap();
-        assert_eq!(test_name, Some("Test Author".to_string()));
-
-        let batch1_name = db
-            .query_field_string("author:batch1", "name")
-            .await
-            .unwrap();
-        assert_eq!(batch1_name, Some("Batch User 1".to_string()));
-
-        let batch2_name = db
-            .query_field_string("author:batch2", "name")
-            .await
-            .unwrap();
-        assert_eq!(batch2_name, Some("Batch User 2".to_string()));
-    }
-
-    /// Test schema evolution and data preservation  
-    #[tokio::test]
-    async fn test_schema_evolution_data_integrity() {
-        let mut db = MigrationTestFramework::new().await.unwrap();
-
-        // Apply incremental migrations and verify data preservation
-        let migration_stages = [
-            (vec!["initial"], "Initial schema"),
-            (vec!["initial", "indexes"], "With indexes"),
-            (vec!["initial", "indexes", "comments"], "With comments"),
-        ];
-
-        let mut baseline_count = 0;
-
-        for (stage_idx, (migrations, description)) in migration_stages.iter().enumerate() {
-            db.reset_database().await.unwrap();
-            db.apply_cached_migrations(migrations).await.unwrap();
-            db.setup_complete_testing().await.unwrap();
-
-            // Create consistent test dataset
-            let authors = TestDataBuilder::authors();
-            db.create_test_authors(&authors).await.unwrap();
-
-            let current_count = db.count_table_records("author").await.unwrap();
-
-            if stage_idx == 0 {
-                baseline_count = current_count;
-            } else {
-                assert_eq!(
-                    current_count, baseline_count,
-                    "Data integrity compromised at stage: {}",
-                    description
-                );
-            }
-
-            // Verify schema functionality
-            assert!(db.verify_table_exists("author").await.unwrap());
-            assert!(db.verify_field_exists("author", "name").await.unwrap());
+    async fn migrations_can_be_reapplied() {
+        let db = migrated_db().await;
+        for migration in migrations() {
+            run(&db, migration).await;
         }
-    }
-
-    /// Test constraint validation with deterministic patterns
-    #[tokio::test]
-    async fn test_constraint_validation_comprehensive() {
-        let mut db = MigrationTestFramework::new().await.unwrap();
-        db.apply_cached_migrations(&["initial"]).await.unwrap();
-        db.setup_complete_testing().await.unwrap();
-
-        // Test valid author creation using the working pattern
-        let valid_result = db
-            .create_test_author("author:valid", "Valid User", "valid@example.com")
-            .await;
-        assert!(valid_result.is_ok(), "Valid email should be accepted");
-
-        // Verify the author was created
-        let name = db.query_field_string("author:valid", "name").await.unwrap();
-        assert_eq!(name, Some("Valid User".to_string()));
-
-        let email = db
-            .query_field_string("author:valid", "email")
-            .await
-            .unwrap();
-        assert_eq!(email, Some("valid@example.com".to_string()));
-
-        // Test another valid author with complex email
-        let complex_result = db
-            .create_test_author("author:complex", "Complex User", "user+tag@domain.co.uk")
-            .await;
-        assert!(
-            complex_result.is_ok(),
-            "Complex valid email should be accepted"
-        );
-
-        let complex_name = db
-            .query_field_string("author:complex", "name")
-            .await
-            .unwrap();
-        assert_eq!(complex_name, Some("Complex User".to_string()));
-
-        // Test basic data insertion to validate setup
-        db.insert_basic_test_data().await.unwrap();
-        let test_name = db.query_field_string("author:test", "name").await.unwrap();
-        assert_eq!(test_name, Some("Test Author".to_string()));
-    }
-
-    /// Test migration rollback scenarios
-    #[tokio::test]
-    async fn test_migration_rollback_reliability() {
-        let mut db = MigrationTestFramework::new().await.unwrap();
-        let mut rollback_harness = RollbackTestCapability::default();
-
-        // Apply migration and create data using working pattern
-        db.apply_cached_migrations(&["initial", "indexes"])
-            .await
-            .unwrap();
-        db.setup_complete_testing().await.unwrap();
-
-        // Create test data using working methods
-        db.insert_basic_test_data().await.unwrap();
-        db.create_test_author("author:rollback", "Rollback User", "rollback@example.com")
-            .await
-            .unwrap();
-
-        // Create a snapshot before rollback
-        rollback_harness
-            .create_snapshot(&db, "before_rollback")
-            .await
-            .unwrap();
-        assert!(rollback_harness.verify_snapshot("before_rollback"));
-        let snapshot_data = rollback_harness
-            .get_snapshot_data("before_rollback")
-            .unwrap();
-        assert_eq!(snapshot_data[0], 2); // 2 authors
-        assert_eq!(snapshot_data[1], 1); // 1 post
-
-        // Verify data exists before rollback
-        let test_name = db.query_field_string("author:test", "name").await.unwrap();
-        assert_eq!(test_name, Some("Test Author".to_string()));
-
-        let rollback_name = db
-            .query_field_string("author:rollback", "name")
-            .await
-            .unwrap();
-        assert_eq!(rollback_name, Some("Rollback User".to_string()));
-
-        // Simulate rollback by creating new database instance
-        let mut fresh_db = MigrationTestFramework::new().await.unwrap();
-        fresh_db
-            .apply_cached_migrations(&["initial"])
-            .await
-            .unwrap();
-        fresh_db.setup_complete_testing().await.unwrap();
-
-        // Verify clean state after "rollback" - queries should return None
-        let clean_test = fresh_db
-            .query_field_string("author:test", "name")
-            .await
-            .unwrap();
-        assert_eq!(clean_test, None, "Fresh database should have no data");
-
-        let clean_rollback = fresh_db
-            .query_field_string("author:rollback", "name")
-            .await
-            .unwrap();
         assert_eq!(
-            clean_rollback, None,
-            "Fresh database should have no rollback data"
+            string(&db, "SELECT VALUE name FROM author:ada").await,
+            Some("Ada".to_string())
         );
-
-        // Verify recovery capability on fresh database
-        fresh_db.insert_basic_test_data().await.unwrap();
-        let recovery_name = fresh_db
-            .query_field_string("author:test", "name")
-            .await
-            .unwrap();
-        assert_eq!(recovery_name, Some("Test Author".to_string()));
     }
 
-    /// Test comment system integration with deterministic validation
     #[tokio::test]
-    async fn test_comment_system_integration() {
-        let mut db = MigrationTestFramework::new().await.unwrap();
-        db.reset_database().await.unwrap();
-        db.apply_cached_migrations(&["initial", "indexes", "comments"])
-            .await
-            .unwrap();
-        db.setup_complete_testing().await.unwrap();
-
-        // Create base data
-        db.create_test_author("author:commenter", "Comment Author", "comment@example.com")
-            .await
-            .unwrap();
-        db.create_test_post(
-            "post:comment_test",
-            "Comment Test Post",
-            "Summary",
-            "Content",
-            "author:commenter",
+    async fn later_migrations_preserve_existing_posts() {
+        let db = empty_db().await;
+        let migrations = migrations();
+        run(&db, migrations[0].clone()).await;
+        run(
+            &db,
+            "CREATE author:ada SET name = 'Ada', email = 'ada@example.com'",
         )
-        .await
-        .unwrap();
+        .await;
+        run(&db, create_post("old", "Old Post", "")).await;
 
-        // Add comments with different approval statuses
-        db.create_test_comment(
-            "comment:approved",
-            "Approved comment content",
-            "Approver",
-            "approve@example.com",
-            "post:comment_test",
-            true,
-        )
-        .await
-        .unwrap();
-
-        db.create_test_comment(
-            "comment:pending",
-            "Pending comment content",
-            "Pending User",
-            "pending@example.com",
-            "post:comment_test",
-            false,
-        )
-        .await
-        .unwrap();
-
-        // Verify comment data integrity
-        let approved_content = db
-            .query_field_string("comment:approved", "content")
-            .await
-            .unwrap();
-        assert_eq!(
-            approved_content,
-            Some("Approved comment content".to_string())
-        );
-
-        let pending_status = db
-            .execute_query("SELECT VALUE is_approved FROM comment:pending")
-            .await
-            .unwrap();
-        let mut response = pending_status;
-        let is_approved: Option<bool> = response.take(0).unwrap();
-        assert_eq!(is_approved, Some(false));
-
-        // Verify comment count
-        assert_eq!(db.count_table_records("comment").await.unwrap(), 2);
-    }
-
-    /// Test utility functions and edge cases
-    #[tokio::test]
-    async fn test_utility_functions_comprehensive() {
-        let mut db = MigrationTestFramework::new().await.unwrap();
-
-        // Test migration tracking
-        assert_eq!(db.get_schema_version(), 0);
-        assert_eq!(db.get_migration_count(), 0);
-
-        let migration_content = db.read_migration_file("initial").unwrap();
-        db.execute_migration(&migration_content).await.unwrap();
-
-        assert_ne!(db.get_schema_version(), 0);
-        assert_eq!(db.get_migration_count(), 1);
-        assert!(db.has_migration_applied(0));
-        assert!(!db.has_migration_applied(1));
-
-        let applied_migrations = db.get_applied_migrations();
-        assert_eq!(applied_migrations.len(), 1);
-        assert!(db.has_migration_content_applied(&migration_content));
-
-        // Test table/field verification
-        assert!(db.verify_table_exists("author").await.unwrap());
-        assert!(db.verify_field_exists("author", "name").await.unwrap());
-
-        // Test data creation and querying
-        db.setup_complete_testing().await.unwrap();
-        db.insert_basic_test_data().await.unwrap();
-
-        let test_name = db.query_field_string("author:test", "name").await.unwrap();
-        assert_eq!(test_name, Some("Test Author".to_string()));
-
-        let total_views = db
-            .query_field_i64("post:test", "total_views")
-            .await
-            .unwrap();
-        assert_eq!(total_views, Some(0));
-
-        let post_author = db.query_field_thing("post:test", "author").await.unwrap();
-        assert_eq!(post_author, Some(Thing::from(("author", "test"))));
-    }
-
-    /// Test post activity event functionality
-    #[tokio::test]
-    async fn test_post_activity_event() {
-        #[derive(Debug, Deserialize)]
-        struct ActivityRow {
-            id: Thing,
-            content: String,
-            tags: Vec<String>,
-            source: Option<String>,
+        for migration in &migrations[1..] {
+            run(&db, migration.clone()).await;
         }
 
-        let mut db = MigrationTestFramework::new().await.unwrap();
-
-        db.reset_database().await.unwrap();
-        db.apply_cached_migrations(&[
-            "initial",
-            "indexes",
-            "comments",
-            "activity",
-            "post_activity",
-        ])
-        .await
-        .unwrap();
-        db.setup_complete_testing().await.unwrap();
-
-        db.create_test_author(
-            "author:event_test",
-            "Event Test Author",
-            "event@example.com",
-        )
-        .await
-        .unwrap();
-
-        db.create_test_post(
-            "post:event_test",
-            "Event Test Post",
-            "Test summary for event",
-            "Test content for event post",
-            "author:event_test",
-        )
-        .await
-        .unwrap();
-
         assert_eq!(
-            db.count_table_records("activity").await.unwrap(),
-            0,
-            "No activity should exist before publishing"
+            string(&db, "SELECT VALUE title FROM post:old").await,
+            Some("Old Post".to_string())
         );
+        // Posts written before a field existed must stay editable.
+        run(&db, "UPDATE post:old SET total_views = 7").await;
+        assert_eq!(
+            int(&db, "SELECT VALUE total_views FROM post:old").await,
+            Some(7)
+        );
+    }
 
-        db.execute_query(
-            "UPDATE post:event_test SET is_published = true, slug = 'event-test-post';",
-        )
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
+    #[tokio::test]
+    async fn constraints_reject_invalid_rows() {
+        let db = migrated_db().await;
+        run(&db, create_post("first", "First", "")).await;
 
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-        db.create_test_author(
-            "author:event_test2",
-            "Event Test Author 2",
-            "event2@example.com",
-        )
-        .await
-        .unwrap();
-
-        db.execute_query(
-            "CREATE post:event_test2 SET title = 'Event Test Post 2', summary = 'Test summary 2', body = 'Test content 2', tags = ['test'], author = author:event_test2, is_published = true, slug = 'event-test-post-2';"
-        )
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
-
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-        let mut response = db
-            .execute_query(
-                "SELECT id, content, tags, source, created_at FROM activity ORDER BY created_at ASC;",
+        let comment = |content: &str, email: &str| {
+            format!(
+                "CREATE comment SET content = '{content}', author_name = 'Bob', \
+                 author_email = '{email}', post_id = post:first"
             )
-            .await
-            .unwrap();
-        let activities: Vec<ActivityRow> = response.take(0).unwrap();
+        };
+        assert!(!is_rejected(&db, &comment("hi", "bob+tag@example.co.uk")).await);
 
-        assert_eq!(activities.len(), 2, "Expected two activity entries");
-
-        let first = &activities[0];
-        assert_eq!(first.id.tb, "activity");
-        assert_eq!(
-            first.content,
-            "Published on Alex Thola's blog: Event Test Post - Test summary for event (https://alexthola.com/post/event-test-post)"
-        );
-        assert_eq!(first.tags, vec!["new post".to_string(), "blog".to_string()]);
-        assert_eq!(
-            first.source.as_deref(),
-            Some("https://alexthola.com/post/event-test-post")
-        );
-
-        let second = &activities[1];
-        assert_eq!(second.id.tb, "activity");
-        assert_eq!(
-            second.content,
-            "Published on Alex Thola's blog: Event Test Post 2 - Test summary 2 (https://alexthola.com/post/event-test-post-2)"
-        );
-        assert_eq!(
-            second.tags,
-            vec!["new post".to_string(), "blog".to_string()]
-        );
-        assert_eq!(
-            second.source.as_deref(),
-            Some("https://alexthola.com/post/event-test-post-2")
-        );
+        for (reason, query) in [
+            (
+                "author email is malformed",
+                "CREATE author SET name = 'Bad', email = 'not-an-email'".to_string(),
+            ),
+            (
+                "author name is missing",
+                "CREATE author SET email = 'x@example.com'".to_string(),
+            ),
+            (
+                "author email is taken",
+                "CREATE author SET name = 'Copy', email = 'ada@example.com'".to_string(),
+            ),
+            (
+                "post has no author",
+                "CREATE post SET title = 'T', summary = 'S', body = 'B', tags = []".to_string(),
+            ),
+            (
+                "post slug is taken",
+                create_post("second", "Other", ", slug = 'first'"),
+            ),
+            (
+                "post slug doesn't fit in an address",
+                create_post("third", "Third", ", slug = 'c#'"),
+            ),
+            ("comment email is malformed", comment("hi", "nope")),
+            (
+                "a project's language has no percentage",
+                "CREATE reference SET title = 'T', description = 'D', url = 'U', tags = [], \
+                 tech_stack = ['Rust', 'C'], teck_stack_percentage = [100]"
+                    .to_string(),
+            ),
+            (
+                "a project's percentage is more than all of it",
+                "CREATE reference SET title = 'T', description = 'D', url = 'U', tags = [], \
+                 tech_stack = ['Rust'], teck_stack_percentage = [300]"
+                    .to_string(),
+            ),
+            (
+                "comment is too long",
+                comment(&"x".repeat(2001), "bob@example.com"),
+            ),
+        ] {
+            assert!(is_rejected(&db, &query).await, "should reject: {reason}");
+        }
     }
 
-    /// Ensure the activity event derives a slugged URL when the post does not provide one
     #[tokio::test]
-    async fn test_post_activity_event_generates_slug_when_missing() {
-        #[derive(Debug, Deserialize)]
-        struct ActivityRow {
-            id: Thing,
-            content: String,
-            tags: Vec<String>,
-            source: Option<String>,
-        }
-
-        let mut db = MigrationTestFramework::new().await.unwrap();
-        db.reset_database().await.unwrap();
-        db.apply_cached_migrations(&[
-            "initial",
-            "indexes",
-            "comments",
-            "activity",
-            "post_activity",
-        ])
-        .await
-        .unwrap();
-        db.setup_complete_testing().await.unwrap();
-
-        db.create_test_author("author:slugless", "Slugless Author", "slugless@example.com")
-            .await
-            .unwrap();
-
-        db.execute_query(
-            "CREATE post:slugless SET title = 'Slugless Title', summary = 'Slugless summary', body = 'Body', tags = ['test'], author = author:slugless, is_published = true;"
+    async fn posts_get_defaults_slug_and_read_time() {
+        let db = migrated_db().await;
+        run(&db, create_post("short", "Hello, Big World!", "")).await;
+        let long_body = "word ".repeat(650);
+        run(
+            &db,
+            create_post("long", "Long Read", &format!(", body = '{long_body}'")),
         )
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
+        .await;
 
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-        let mut response = db
-            .execute_query("SELECT id, content, tags, source FROM activity LIMIT 1;")
-            .await
-            .unwrap();
-        let activities: Vec<ActivityRow> = response.take(0).unwrap();
-        assert_eq!(activities.len(), 1);
-
-        let activity = &activities[0];
-        assert_eq!(activity.id.tb, "activity");
         assert_eq!(
-            activity.source.as_deref(),
-            Some("https://alexthola.com/post/slugless-title")
+            string(&db, "SELECT VALUE slug FROM post:short").await,
+            Some("hello-big-world".to_string())
         );
-        assert!(activity
-            .content
-            .contains("https://alexthola.com/post/slugless-title"));
-        assert_eq!(
-            activity.tags,
-            vec!["new post".to_string(), "blog".to_string()]
-        );
-    }
-
-    /// Verify very long summaries are truncated for concise activity entries
-    #[tokio::test]
-    async fn test_post_activity_event_truncates_long_summary() {
-        let mut db = MigrationTestFramework::new().await.unwrap();
-        db.reset_database().await.unwrap();
-        db.apply_cached_migrations(&[
-            "initial",
-            "indexes",
-            "comments",
-            "activity",
-            "post_activity",
-        ])
-        .await
-        .unwrap();
-        db.setup_complete_testing().await.unwrap();
-
-        db.create_test_author("author:summary", "Summary Author", "summary@example.com")
-            .await
-            .unwrap();
-
-        let long_summary = "A".repeat(220);
-        db.execute_query(&format!(
-            "CREATE post:summary_test SET title = 'Summary Title', summary = '{}', body = 'Body', tags = ['test'], author = author:summary, is_published = true;",
-            long_summary
-        ))
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
-
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-        let mut response = db
-            .execute_query("SELECT VALUE content FROM activity LIMIT 1;")
-            .await
-            .unwrap();
-        let contents: Vec<String> = response.take(0).unwrap();
-        assert_eq!(contents.len(), 1);
-
-        let content = &contents[0];
-        assert!(content.starts_with("Published on Alex Thola's blog: Summary Title - "));
-        assert!(content.contains("https://alexthola.com/post/summary-title"));
-
-        let summary_fragment = content
-            .split(" - ")
-            .nth(1)
-            .and_then(|segment| segment.split(" (https://").next())
-            .unwrap_or("");
-        assert!(summary_fragment.ends_with("..."));
-        assert!(summary_fragment.len() <= 183);
-    }
-
-    /// Stress test for performance validation
-    #[tokio::test]
-    async fn test_high_volume_operations() {
-        let mut db = MigrationTestFramework::new().await.unwrap();
-        db.reset_database().await.unwrap();
-        db.apply_cached_migrations(&["initial", "indexes"])
-            .await
-            .unwrap();
-        db.setup_complete_testing().await.unwrap();
-
-        let start = std::time::Instant::now();
-
-        // Create 100 records in single batch operation
-        let mut batch_query = String::from("BEGIN TRANSACTION;");
-        for i in 0..100 {
-            batch_query.push_str(&format!(
-                "CREATE author:stress_{} SET name = 'Stress Author {}', email = 'stress{}@example.com';\n",
-                i, i, i
-            ));
+        for (query, expected) in [
+            ("SELECT VALUE total_views FROM post:short", 0),
+            ("SELECT VALUE comment_count FROM post:short", 0),
+            ("SELECT VALUE read_time FROM post:short", 1),
+            ("SELECT VALUE read_time FROM post:long", 3),
+        ] {
+            assert_eq!(int(&db, query).await, Some(expected), "{query}");
         }
-        batch_query.push_str("COMMIT TRANSACTION;");
-
-        db.execute_query(&batch_query)
-            .await
-            .unwrap()
-            .check()
-            .unwrap();
-
-        let batch_duration = start.elapsed();
-
-        // Performance validation - should handle 100 records efficiently
         assert!(
-            batch_duration.as_millis() < 2000,
-            "High volume operations took too long: {:?}",
-            batch_duration
+            activities(&db).await.is_empty(),
+            "drafts must not be announced"
         );
-
-        // Verify record count
-        assert_eq!(db.count_table_records("author").await.unwrap(), 100);
     }
 
-    /// Ensure post activity event normalizes slugs with redundant "post" segments.
     #[tokio::test]
-    async fn test_post_activity_event_slug_normalization_variants() {
-        #[derive(Debug, Deserialize)]
-        struct ActivityRow {
-            id: Thing,
+    async fn comment_count_tracks_approved_comments() {
+        let db = migrated_db().await;
+        run(&db, create_post("p", "Post", "")).await;
+        for (id, approved) in [("one", true), ("two", true), ("pending", false)] {
+            run(
+                &db,
+                format!(
+                    "CREATE comment:{id} SET content = 'c', author_name = 'Bob', \
+                     author_email = 'bob@example.com', post_id = post:p, is_approved = {approved}"
+                ),
+            )
+            .await;
         }
+        let count = "SELECT VALUE comment_count FROM post:p";
+        assert_eq!(int(&db, count).await, Some(2));
 
-        let mut db = MigrationTestFramework::new().await.unwrap();
-        db.reset_database().await.unwrap();
-        db.apply_cached_migrations(&[
-            "initial",
-            "indexes",
-            "comments",
-            "activity",
-            "post_activity",
-        ])
-        .await
-        .unwrap();
+        run(&db, "UPDATE comment:pending SET is_approved = true").await;
+        assert_eq!(int(&db, count).await, Some(3));
+        run(&db, "UPDATE comment:pending SET is_approved = false").await;
+        assert_eq!(int(&db, count).await, Some(2));
 
-        db.setup_complete_testing().await.unwrap();
-        db.create_test_author(
-            "author:slug_variants",
-            "Slug Variant Author",
-            "slug@example.com",
+        run(&db, "DELETE comment:one").await;
+        assert_eq!(int(&db, count).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn readers_see_neither_drafts_nor_the_addresses_of_commenters() {
+        let db = migrated_db().await;
+        run(&db, create_post("p", "Post", ", is_published = true")).await;
+        run(&db, create_post("draft", "Draft", "")).await;
+        run(
+            &db,
+            "CREATE comment SET content = 'c', author_name = 'Bob', post_id = post:p,
+                 author_email = 'bob@example.com', is_approved = true;
+             DEFINE TABLE reader;
+             DEFINE ACCESS reader ON DATABASE TYPE RECORD SIGNUP (CREATE reader)",
         )
+        .await;
+        db.signup(Record {
+            namespace: "test".to_string(),
+            database: "test".to_string(),
+            access: "reader".to_string(),
+            params: Value::Object(Object::new()),
+        })
         .await
-        .unwrap();
+        .expect("reader account");
+        assert_eq!(
+            string(
+                &db,
+                "RETURN array::join((SELECT VALUE title FROM post), ',')"
+            )
+            .await,
+            Some("Post".to_string())
+        );
+        assert_eq!(
+            string(&db, "SELECT VALUE author_name FROM comment").await,
+            Some("Bob".to_string())
+        );
+        assert_eq!(
+            string(&db, "SELECT VALUE author_email FROM comment").await,
+            None
+        );
+    }
 
-        db.create_test_post(
-            "post:slug_variant_one",
-            "Slug Variant One",
-            "Summary",
-            "Body",
-            "author:slug_variants",
+    #[tokio::test]
+    async fn only_edits_to_what_readers_see_change_the_update_date() {
+        let db = migrated_db().await;
+        let long_ago = "2020-01-01T00:00:00Z";
+        run(
+            &db,
+            create_post("p", "Post", &format!(", updated_at = d'{long_ago}'")),
         )
-        .await
-        .unwrap();
+        .await;
+        let changed =
+            format!("SELECT VALUE IF updated_at != d'{long_ago}' {{ 1 }} ELSE {{ 0 }} FROM post:p");
+        let reset = format!("UPDATE post:p SET updated_at = d'{long_ago}'");
 
-        db.execute_query(
-            "UPDATE post:slug_variant_one SET is_published = true, slug = 'complex-post-case-post';",
+        assert_eq!(int(&db, &changed).await, Some(0), "after creating");
+        // Applying migrations again happens on every deployment.
+        for migration in migrations() {
+            run(&db, migration).await;
+        }
+        assert_eq!(int(&db, &changed).await, Some(0), "after migrating");
+
+        for (assignment, expected) in [
+            ("total_views += 1", 0),
+            ("comment_count = 4", 0),
+            ("is_published = true", 0),
+            ("title = 'Other'", 1),
+            ("summary = 'Other'", 1),
+            ("body = 'Other'", 1),
+            ("tags = ['other']", 1),
+        ] {
+            run(&db, format!("UPDATE post:p SET {assignment}")).await;
+            assert_eq!(int(&db, &changed).await, Some(expected), "{assignment}");
+            run(&db, reset.clone()).await;
+            assert_eq!(int(&db, &changed).await, Some(0), "a date set by hand");
+        }
+    }
+
+    #[tokio::test]
+    async fn migrating_an_old_database_keeps_dates_and_finds_repositories() {
+        let db = empty_db().await;
+        // What the first release defined.
+        run(
+            &db,
+            "DEFINE TABLE author SCHEMALESS; DEFINE TABLE post SCHEMALESS;
+             DEFINE TABLE activity SCHEMALESS;
+             CREATE author:ada SET name = 'Ada', email = 'ada@example.com';
+             CREATE post:old SET title = 'Old', summary = 'S', body = 'B', tags = [],
+                author = author:ada, slug = 'old', is_published = true, total_views = 3,
+                show_cta = false, created_at = d'2020-01-01T00:00:00Z',
+                updated_at = d'2020-02-02T00:00:00Z';
+             DEFINE FIELD updated_at ON post TYPE datetime VALUE time::now();
+             CREATE activity:old SET content = 'c', tags = [],
+                source = 'https://github.com/Ada/Engine/pull/1',
+                created_at = d'2020-01-01T00:00:00Z';",
         )
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
+        .await;
+        for migration in migrations() {
+            run(&db, migration).await;
+        }
+        assert_eq!(
+            string(&db, "SELECT VALUE <string>updated_at FROM post:old").await,
+            Some("2020-02-02T00:00:00Z".to_string())
+        );
+        assert_eq!(
+            string(&db, "SELECT VALUE repository FROM activity:old").await,
+            Some("https://github.com/ada/engine".to_string())
+        );
+        assert_eq!(
+            int(&db, "SELECT VALUE comment_count FROM post:old").await,
+            Some(0)
+        );
+    }
 
-        db.execute_query(
-            "CREATE post:slug_variant_two SET title = 'Slug Variant Two', summary = 'Summary 2', body = 'More body', tags = ['test'], author = author:slug_variants, is_published = true, slug = 'demo-post-mid-post-example';",
+    #[tokio::test]
+    async fn a_new_title_keeps_the_address() {
+        let db = migrated_db().await;
+        let slug = "SELECT VALUE slug FROM post:p";
+        run(&db, create_post("p", "First Title", "")).await;
+        run(&db, "UPDATE post:p SET title = 'Second Title'").await;
+        assert_eq!(string(&db, slug).await, Some("first-title".to_string()));
+
+        // Emptying the slug asks for a new one.
+        run(&db, "UPDATE post:p SET slug = NONE").await;
+        assert_eq!(string(&db, slug).await, Some("second-title".to_string()));
+
+        run(&db, create_post("q", "Title", ", slug = 'chosen'")).await;
+        assert_eq!(
+            string(&db, "SELECT VALUE slug FROM post:q").await,
+            Some("chosen".to_string())
+        );
+        // Nothing in this title can go into an address.
+        run(&db, create_post("r", "!!!", "")).await;
+    }
+
+    #[tokio::test]
+    async fn activities_know_their_repository() {
+        let db = migrated_db().await;
+        for (source, expected) in [
+            (
+                "'https://github.com/Ada/Engine/pull/7'",
+                Some("https://github.com/ada/engine"),
+            ),
+            (
+                "'https://github.com/ada/engine'",
+                Some("https://github.com/ada/engine"),
+            ),
+            ("'https://github.com/ada'", None),
+            ("'https://example.com/a/b/c'", None),
+            ("NONE", None),
+        ] {
+            run(&db, "DELETE activity").await;
+            run(
+                &db,
+                format!("CREATE activity SET content = 'c', tags = [], source = {source}"),
+            )
+            .await;
+            assert_eq!(
+                string(&db, "SELECT VALUE repository FROM activity")
+                    .await
+                    .as_deref(),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_activities_uses_an_index() {
+        let db = migrated_db().await;
+        for (query, index) in [
+            (
+                "SELECT * FROM activity ORDER BY created_at DESC LIMIT 10",
+                "idx_activity_created_at",
+            ),
+            (
+                "SELECT * FROM activity WHERE repository = 'x' ORDER BY created_at DESC LIMIT 3",
+                "idx_activity_repository",
+            ),
+        ] {
+            let plan: surrealdb::types::Value =
+                run(&db, format!("{query} EXPLAIN")).await.take(0).unwrap();
+            let plan = format!("{plan:?}");
+            assert!(plan.contains(index), "{query}: {plan}");
+        }
+    }
+
+    #[tokio::test]
+    async fn publishing_a_post_announces_it_once() {
+        let db = migrated_db().await;
+        run(&db, create_post("draft", "Draft Post", "")).await;
+        run(&db, "UPDATE post:draft SET is_published = true").await;
+        run(&db, "UPDATE post:draft SET total_views = 1").await;
+        // Taking a post back and publishing it again is not news.
+        run(&db, "UPDATE post:draft SET is_published = false").await;
+        run(&db, "UPDATE post:draft SET is_published = true").await;
+        run(
+            &db,
+            create_post(
+                "direct",
+                "Direct Post",
+                ", is_published = true, slug = 'my-post-case-post'",
+            ),
         )
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
+        .await;
 
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+        let expected = |title: &str, slug: &str| {
+            let url = format!("https://alexthola.com/post/{slug}");
+            ActivityRow {
+                content: format!("Published on Alex Thola's blog: {title} - Summary ({url})"),
+                tags: vec!["new post".to_string(), "blog".to_string()],
+                source: Some(url),
+            }
+        };
+        assert_eq!(
+            activities(&db).await,
+            [
+                expected("Draft Post", "draft-post"),
+                expected("Direct Post", "my-post-case-post"),
+            ]
+        );
+    }
 
-        let mut response = db
-            .execute_query("SELECT id, created_at FROM activity ORDER BY created_at ASC;")
-            .await
-            .unwrap();
-        let rows: Vec<ActivityRow> = response.take(0).unwrap();
+    #[tokio::test]
+    async fn announcement_derives_missing_slug_and_truncates_summary() {
+        let db = migrated_db().await;
+        let summary = "A".repeat(220);
+        run(
+            &db,
+            create_post(
+                "p",
+                "Slugless Title",
+                &format!(", summary = '{summary}', is_published = true"),
+            ),
+        )
+        .await;
 
-        assert_eq!(rows.len(), 2, "Expected two normalized activity entries");
-        assert_eq!(rows[0].id.tb, "activity");
-        assert_eq!(rows[1].id.tb, "activity");
+        let rows = activities(&db).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].content,
+            format!(
+                "Published on Alex Thola's blog: Slugless Title - {}... \
+                 (https://alexthola.com/post/slugless-title)",
+                "A".repeat(180)
+            )
+        );
     }
 }

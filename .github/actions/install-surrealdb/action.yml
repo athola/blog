@@ -1,0 +1,10 @@
+name: Install SurrealDB
+description: Puts the surreal CLI on PATH, in the version scripts/install_surrealdb.sh names.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        ./scripts/install_surrealdb.sh
+        echo "$HOME/.surrealdb" >> "$GITHUB_PATH"

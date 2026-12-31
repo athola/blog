@@ -1,105 +1,101 @@
 # Architecture
 
-This document describes the architecture of the Rust-based blog engine.
-
 ## System Diagram
 
 ```
-┌──────────────────┐     HTTP      ┌──────────────────┐
-│   Browser (WASM) │ ◄───────────► │   Axum Server    │
-│     (Leptos)     │               │ (with Leptos SSR)│
-└──────────────────┘               └──────────────────┘
-                                           │
-                                           │ SurrealDB
-                                           ▼
-                                 ┌──────────────────┐
-                                 │  SurrealDB 2.x   │
-                                 │    (Database)    │
-                                 └──────────────────┘
+┌──────────────────┐   HTTPS    ┌──────────────────┐
+│     Browser      │ ◄────────► │   Axum server    │
+│  (Leptos, WASM)  │            │   (Leptos SSR)   │
+└──────────────────┘            └──────────────────┘
+                                         │ WebSocket (TLS)
+                                         ▼
+                                ┌──────────────────┐
+                                │      Caddy       │
+                                │  SurrealDB 4.x   │
+                                └──────────────────┘
 ```
 
-## Core Components
+## Crates
 
-### 1. Frontend (Leptos + WASM)
+| Crate | What it does |
+|-------|--------------|
+| `app` | Pages, components, the queries behind them and the `/api` functions. Compiled twice: into the server, and into the browser bundle. |
+| `frontend` | Starts `app` in the browser. |
+| `server` | The Axum server. See below. |
+| `markdown` | Turns Markdown into HTML, with highlighted code and KaTeX math. |
+| `shared_utils` | Retries. |
 
--   **Location**: `app/` and `frontend/`
--   **Role**: Renders the UI in the browser via WebAssembly. It handles client-side routing, interactivity, and hydrates initial server-rendered HTML.
--   **Key Crates**: `leptos`, `leptos_router`.
+The server is split by task:
 
-### 2. Backend (Axum)
+| File in `server/src` | What it does |
+|----------------------|--------------|
+| `main.rs` | Starts everything and stops cleanly on a termination signal |
+| `config.rs` | Reads the settings and reports what is wrong with them |
+| `database.rs` | Connects, signs in and replaces a dead connection |
+| `router.rs` | Every route, and the order of the layers around them |
+| `feeds.rs` | RSS, Atom, the sitemap, `/random` and raw Markdown |
+| `security.rs` | Security headers and the rate limit |
+| `redirect.rs` | Sends `www.` to the main address |
+| `activity_sync.rs` | Copies GitHub and X activity into the database |
 
--   **Location**: `server/`
--   **Role**: An Axum web server that handles all incoming HTTP requests. It serves static assets, provides an API, and performs server-side rendering of the initial page load.
--   **Key Crates**: `axum`, `tokio`, `surrealdb`.
+## Starting up and staying up
 
-### 3. Database (SurrealDB)
+The server listens at once. `/health` answers from the start; every other
+address answers 503 with `Retry-After` until the database is connected and
+signed in. `/ready` does the same, so App Platform sends visitors to a new
+instance only when it can show pages.
 
--   **Location**: `migrations/` contains schema definitions.
--   **Role**: A SurrealDB instance for data persistence (posts, comments, etc.). The schema is managed through `.surql` migration files, leveraging its flexible data model, built-in access controls, and live query features.
+One SurrealDB client is shared by all requests. It checks the connection every
+30 seconds and opens a new one after three failures in a row.
 
-## Architectural Decisions
+Reads are retried when the failure looks temporary. A write is not repeated
+blindly: a new note gets its id before the first attempt, so a retry cannot
+store it twice.
 
-### Monolithic Architecture with Full-Stack Rust
+## Decisions
 
-A monolithic, full-stack Rust application was chosen over a separate frontend and backend for three main reasons:
--   **End-to-End Type Safety**: Shared data structures (e.g., the `Post` struct) across the database, backend, and frontend eliminate API contract drift, a problem encountered with the previous Node.js/React architecture.
--   **Simplified Toolchain**: The entire project is managed with Cargo, avoiding the complexity of coordinating multiple package managers like `npm` and `cargo`.
--   **Performance**: Server-side rendering with Leptos provides a fast initial page load (~200ms First Contentful Paint) and a small client-side footprint (~150KB gzipped WASM).
+### One Rust application
 
-### SurrealDB for Data Persistence
+The database rows, the API and the pages share their types, so a changed field is
+a compile error and not a bug in the browser. The application builds with Cargo
+alone; Node.js is only used to lint Markdown and for the browser
+test.
 
-SurrealDB was selected over traditional databases like PostgreSQL due to its modern feature set.
--   **Integrated Real-Time Queries**: Live queries are a built-in feature, eliminating the need for a separate WebSocket or messaging system for features like real-time notifications.
--   **Embedded Row-Level Security**: The database's native permission system simplifies authorization logic in the application layer.
--   **Matured Platform**: SurrealDB has moved from pre-release alphas to stable `2.x` releases, reducing the operational risk that existed when this project first adopted it.
+### SurrealDB
 
-### Deterministic IDs for Activity Feeds
+The schema is in `migrations/`, applied in numeric order. Events in it give
+a new post its slug, keep its reading time and edit date up to date, and announce
+it on `/notes`. A slug stays when the title changes, so links keep working.
 
--   **ID Generation**: The system generates deterministic IDs for activity records from the post slug (e.g., `activity:post:<slug>`). The generation logic includes normalization to handle variations, such as removing redundant `-post-` tokens.
--   **Rationale**: This approach supports a downstream newsletter sync job that deduplicates updates by record ID. Stable, predictable IDs prevent duplicate announcements and allow integration tests to make reliable assertions.
--   **Flexibility**: While new activities are normalized automatically via `Activity::deterministic_post_id`, manual backfills can still use custom `RecordId`s. The script at `scripts/backfill_activity_ids.sh` can be used to align older records with the new format.
+The site signs in with full rights, so table permissions do not protect against
+a mistake in the application. Every query for posts must ask for
+`is_published = true` itself.
 
-### Layered Testing Strategy
+### Activity Sync
 
-The test suite employs a layered strategy with three distinct tiers, each with a different execution cadence, to balance rapid feedback and comprehensive coverage.
+`server/src/activity_sync.rs` copies outside activity into the `activity` table
+from background tasks, so pages never wait on another site.
 
--   **Tier 1: Unit Tests (~2s)**
-    -   **Scope**: Individual functions in isolation, with no network or database access.
-    -   **Cadence**: Run automatically on every local file save.
--   **Tier 2: Fast Integration Tests (~8s)**
-    -   **Scope**: A subset of integration tests using an in-memory database.
-    -   **Cadence**: Run on every pull request to quickly catch breaking changes.
--   **Tier 3: Full Integration Tests (~44s)**
-    -   **Scope**: Full end-to-end workflow tests against a real SurrealDB instance.
-    -   **Cadence**: Run on merges to the `main` branch.
+| Source | Needs | Every | Stored |
+|--------|-------|-------|--------|
+| GitHub | `GITHUB_ACTIVITY_USER` | 15 min | Pull requests opened or merged, issues opened, releases, new or newly public repositories, and direct pushes to `main` or `master` |
+| X | `X_USER_ID`, `X_BEARER_TOKEN` | 1 hour | Posts, without replies and reposts |
 
-This layered approach provides a fast feedback loop for pull requests (~8 seconds) while ensuring complete test coverage is maintained on the `main` branch.
+-   **No duplicates**: Record ids come from the source (`activity:github-<event id>`, `activity:x-<post id>`), and existing rows are never overwritten. The id prefix also tells pages where a row came from. Notes that announce a post get random ids.
+-   **Public only**: GitHub is read from the public events feed even when a token is set. The feed holds at most 30 days and 300 events, of which the newest 100 are read.
+-   **Deleting**: A deleted GitHub row returns after the next restart if the feed still lists it. A deleted X row returns only if it was the newest.
+-   **X cost**: X bills for each post read. The first sync reads 10 posts, and later ones ask only for posts newer than the last one stored.
 
-## Performance
+## Files and caching
 
-Performance is a key consideration. The following optimizations have been implemented.
+`cargo leptos build --release` writes one WASM bundle, one script and one
+stylesheet, each with a hash of its content in the name. The server compresses
+them when a browser asks for it. Fonts are cached for a month and feeds for five
+minutes.
 
-### Frontend
+`LEPTOS_HASH_FILES` overrides `hash-files` in `Cargo.toml` when building and when
+running. If the two differ, pages link to files that do not exist.
 
--   **Code Splitting**: Route-specific components are loaded on demand. For example, the logic for the contact form is only fetched when a user navigates to the `/contact` page.
--   **CSS Purging**: Unused CSS rules are removed from the final bundle by TailwindCSS, reducing its size.
--   **CSS Content Hashing**: When `LEPTOS_HASH_FILES` is enabled, the CSS filename includes a content hash (e.g., `blog.<hash>.css`), allowing aggressive browser caching while ensuring updates are served immediately.
--   **Asset Optimization**: Images are converted to modern formats like WebP and served with efficient cache policies.
+## Tests
 
-### Backend
-
--   **Connection Pooling**: The server maintains a pool of database connections to avoid the latency of establishing a new connection for each request.
--   **In-Memory Caching**: Fetched blog posts are cached in memory for five minutes. Subsequent requests for a cached post are served instantly, reducing database load.
--   **Asynchronous I/O**: The entire backend is built on the `tokio` asynchronous runtime, allowing the server to handle many concurrent users efficiently.
-
-### Database
-
-Strategic indexes were added to improve query performance for common access patterns. For example, the `published_idx` was added to avoid a full table scan when fetching recent posts for the homepage.
-
-```surql
--- For fetching a post by its slug (most common query)
-DEFINE INDEX slug_idx ON TABLE post COLUMNS slug UNIQUE;
-
--- For fetching recent posts on the homepage
-DEFINE INDEX published_idx ON TABLE post COLUMNS published_at DESC;
-```
+[`tests/README.md`](../tests/README.md) lists the suites and how to run them.

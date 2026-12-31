@@ -26,6 +26,7 @@ The recommended setup for the SurrealDB Droplet uses the provided `cloud-init` s
 -   **Plan**: Basic, $12/month (2GB RAM, 1 vCPU, 50GB SSD). The 1GB plan is not recommended as it can lead to out-of-memory errors.
 -   **Region**: New York (NYC3) or the same region as your App Platform application.
 -   **Authentication**: Add your SSH key.
+-   **Backups**: Enable weekly backups. Rolling back a bad change to the data relies on them.
 -   **User Data**: In the "Advanced Options" section, check "User data" and paste the `cloud-init` script below.
 
 ### Cloud-Init Script
@@ -41,7 +42,13 @@ packages:
   - ufw
   - fail2ban
 runcmd:
-  - curl -sSf https://install.surrealdb.com | sh
+  # One command, so that a file with the wrong checksum is not installed.
+  - |
+    curl -fsSL https://download.surrealdb.com/v4.1.6/surreal-v4.1.6.linux-amd64.tgz -o /tmp/surreal.tgz &&
+    echo "691ce7915ef2f4e4fb6f6bd2fa83e17a10e1a7a85f2016369b26bc6b9cdda759  /tmp/surreal.tgz" | sha256sum --check &&
+    tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal
+  - chmod 755 /usr/local/bin/surreal
+  - rm /tmp/surreal.tgz
   - useradd -r -s /bin/false surrealdb
   - mkdir -p /var/lib/surrealdb
   - chown surrealdb:surrealdb /var/lib/surrealdb
@@ -57,10 +64,10 @@ write_files:
       User=surrealdb
       Group=surrealdb
       EnvironmentFile=/etc/surrealdb/env
-      ExecStart=/root/.surrealdb/surreal start \
-        --bind 0.0.0.0:8000 \
+      ExecStart=/usr/local/bin/surreal start \
+        --bind 127.0.0.1:8000 \
         --log info \
-        file:/var/lib/surrealdb/data.db
+        surrealkv:///var/lib/surrealdb/data
       Restart=always
       RestartSec=10
       [Install]
@@ -71,13 +78,63 @@ system_info:
 final_message: "Droplet setup is complete. SSH into the Droplet to set the database password and configure the firewall."
 ```
 
+### Automatic Updates
+
+`scripts/update_database_server.sh` keeps the droplet at the version set in
+`scripts/install_surrealdb.sh` on `master`. The droplet asks for it every five
+minutes, so nothing has to log in to the droplet. Set it up once, as root on the
+droplet. The **Console** button in the DigitalOcean dashboard opens a shell in
+the browser:
+
+```bash
+curl -fsSLo /root/update.sh https://raw.githubusercontent.com/athola/blog/master/scripts/update_database_server.sh
+bash /root/update.sh install
+```
+
+It first tries the update with a copy of the live data, and sets up the timer
+only if that worked. For each new version it then:
+
+1. starts the new version beside the running one, with a copy of the data;
+2. applies the migrations to the copy and compares the number of rows in every table;
+3. moves the service to the copy. If the new version does not start, the service goes back to the old one, and that version is not tried again.
+
+The database is away for a few seconds. Changes made while the data is copied,
+usually a few seconds too, are lost. The old data stays in `/var/lib/surrealdb`:
+delete it by hand once you no longer need it.
+
+Read what it did with `journalctl -u update-surrealdb`. Pause it with
+`systemctl disable --now update-surrealdb.timer`.
+
+The droplet runs what is on `master`, so whoever can push there controls the
+database. Protect the branch.
+
+### Moving from SurrealDB 2.x to 4.x
+
+A 2.x application cannot talk to a 4.x server, nor the other way round. So the
+site has no database from the moment the droplet has moved until DigitalOcean
+has built the new application, about 15 minutes. Later updates within 4.x don't
+have this gap.
+
+1. Before merging, run the two commands above with the branch that has the new version instead of `master`, and its name after `install`. This tries the move and changes nothing. It must end with `Set up.`
+2. Check that `SURREAL_ADDRESS` in App Platform is `https://db.YOUR_DOMAIN:8443`, and that `SURREAL_ROOT_USER` and `SURREAL_ROOT_PASS` are the login in `/etc/surrealdb/env`.
+3. Check that App Platform will deploy the merge: either the app already follows `master` (`doctl apps spec get APP_ID`, under `github`), or `DIGITALOCEAN_ACCESS_TOKEN` is set, so that [App Settings](#7-apply-settings-automatically) makes it follow `master`. Otherwise the droplet moves and the old application stays, without a database.
+4. Merge. The droplet moves within five minutes, and the site returns when the deployment is done.
+
+If the droplet did not move, the new application stops at its start, because it
+cannot apply the migrations to 2.x. Read the journal on the droplet, and deploy
+again once it has moved.
+
+To go back, pause the timer, copy `/var/lib/update-surrealdb/surrealdb-2.x.y.service`
+to `/etc/systemd/system/surrealdb.service`, run `systemctl daemon-reload` and
+`systemctl restart surrealdb`, and roll the application back in App Platform.
+
 ### Post-Provisioning Steps
 
 After Droplet creation, SSH in to complete setup.
 
 **1. Set the Database Password**
 
-Generate a secure password and store it in a restricted environment file. Never put credentials directly in `ExecStart` — they appear in `ps aux` output.
+Generate a secure password and store it in a restricted environment file. Never put credentials directly in `ExecStart`, since they appear in `ps aux` output.
 
 ```bash
 # Generate a password
@@ -92,8 +149,9 @@ EOF
 sudo chmod 600 /etc/surrealdb/env
 sudo chown root:surrealdb /etc/surrealdb/env
 
-# Reload the service to apply changes
+# Start the service now and after every reboot
 sudo systemctl daemon-reload
+sudo systemctl enable surrealdb
 sudo systemctl restart surrealdb
 
 # Verify password is NOT visible in process args
@@ -102,7 +160,7 @@ ps aux | grep surreal | grep -v grep
 
 **2. Configure the Firewall**
 
-Caddy (set up in Part 1b) runs on the same droplet and reaches SurrealDB at `127.0.0.1:8000`, so port 8000 stays bound to loopback and is never exposed on any external interface. Public ingress is limited to SSH for admins and Caddy's ACME + HTTPS listener.
+Caddy (set up in Part 1b) runs on the same droplet and reaches SurrealDB at `127.0.0.1:8000`, so port 8000 stays bound to loopback and is never exposed on any external interface. Public ingress is limited to SSH for admins and Caddy's ACME and HTTPS listener.
 
 > **Lockout safeguard**: before running `ufw enable`, open a second SSH session in a separate terminal and confirm it stays connected. If you typo `YOUR_ADMIN_IP`, the existing session keeps you in until you fix the rule; without that, recovery requires the DigitalOcean web console.
 
@@ -114,12 +172,8 @@ sudo ufw allow from YOUR_ADMIN_IP to any port 22
 sudo ufw allow 80/tcp comment 'Caddy ACME'
 sudo ufw allow 8443/tcp comment 'Caddy HTTPS for SurrealDB proxy'
 
-# SurrealDB on port 8000 stays loopback-only (no UFW rule needed; the
-# systemd unit binds to 0.0.0.0 but UFW's default-deny policy keeps it
-# reachable only via 127.0.0.1, which is what Caddy uses).
-# To be explicit and survive future bind changes, you can additionally
-# pin SurrealDB to localhost in the unit:
-#   ExecStart=... --bind 127.0.0.1:8000 ...
+# SurrealDB on port 8000 needs no rule: the systemd unit binds to 127.0.0.1,
+# which is what Caddy uses.
 
 # Enable the firewall
 sudo ufw enable
@@ -129,13 +183,15 @@ The database setup is now complete.
 
 ## Part 1 (Alternative): Manual Database Setup
 
-If you prefer manual Droplet configuration over the cloud-init script, create a Droplet with the specifications above (without user data) and run these steps. The manual path replaces only the **service install + systemd unit**; you still need Part 1, Post-Provisioning Steps 1-2 (password + firewall) and all of Part 1b (Caddy + TLS) before any client can reach the database.
+If you prefer manual Droplet configuration over the cloud-init script, create a Droplet with the specifications above (without user data) and run these steps. The manual path replaces only the **service install and systemd unit**. You still need Part 1, Post-Provisioning Steps 1-2 (password and firewall) and all of Part 1b (Caddy and TLS) before any client can reach the database.
 
 **1. Install SurrealDB**
 
 ```bash
 ssh root@YOUR_DROPLET_IP
-curl -sSf https://install.surrealdb.com | sh
+curl -fsSL https://download.surrealdb.com/v4.1.6/surreal-v4.1.6.linux-amd64.tgz -o /tmp/surreal.tgz
+echo "691ce7915ef2f4e4fb6f6bd2fa83e17a10e1a7a85f2016369b26bc6b9cdda759  /tmp/surreal.tgz" | sha256sum --check &&
+  tar -xzf /tmp/surreal.tgz -C /usr/local/bin surreal && chmod 755 /usr/local/bin/surreal
 ```
 
 **2. Create Service User**
@@ -158,11 +214,11 @@ sudo systemctl enable --now surrealdb
 
 **4. Finish provisioning**
 
-Before continuing to Part 1b, run **Post-Provisioning Steps 1-2** (password + firewall) from the cloud-init flow above. Without them, SurrealDB stays reachable on `0.0.0.0:8000` with no auth password set and no firewall.
+Before continuing to Part 1b, run **Post-Provisioning Steps 1-2** (password and firewall) from the cloud-init flow above. The service cannot start without the password file, and the firewall limits what else is reachable on the droplet.
 
 ## Part 1b: TLS Reverse Proxy (Caddy)
 
-DigitalOcean App Platform containers block outbound connections on port 22, and App Platform instances don't join custom VPCs. The blog reaches SurrealDB through a Caddy reverse proxy terminating TLS on the droplet.
+The blog reaches SurrealDB over public HTTPS, through a Caddy reverse proxy that terminates TLS on the droplet. Anyone can reach that port, so the SurrealDB password protects the data. This setup does not use App Platform's VPC support.
 
 ### 1. Add DNS record
 
@@ -187,7 +243,7 @@ curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
 sudo apt-get update && sudo apt-get install -y caddy
 ```
 
-The HTTP-01 ACME challenge requires port 80 reachable from the public internet — that's the rule added in **Part 1, Post-Provisioning Step 2**. Without it, Caddy will fail to issue the certificate on first start.
+The HTTP-01 ACME challenge requires port 80 reachable from the public internet. That's the rule added in **Part 1, Post-Provisioning Step 2**. Without it, Caddy will fail to issue the certificate on first start.
 
 ### 3. Write `/etc/caddy/Caddyfile`
 
@@ -211,7 +267,9 @@ sudo journalctl -u caddy -n 50 | grep -i 'certificate obtained'
 curl -v https://db.YOUR_DOMAIN:8443/health   # expect HTTP/2 200
 ```
 
-Let's Encrypt issues the certificate via HTTP-01 on port 80 (opened in step 2 of Part 1). Renewal happens automatically; if port 80 is ever blocked or DNS changes, the cert will silently expire after ~30 days, so revisit this verification step whenever droplet networking changes.
+The application talks to SurrealDB over a WebSocket at `wss://db.YOUR_DOMAIN:8443/rpc`. Keep `https://` in `SURREAL_ADDRESS`: the migration script uses the same address. `reverse_proxy` passes WebSockets through without extra settings.
+
+Let's Encrypt issues the certificate via HTTP-01 on port 80 (opened in step 2 of Part 1). Renewal happens automatically. If port 80 is ever blocked or DNS changes, the cert will silently expire after ~30 days, so revisit this verification step whenever droplet networking changes.
 
 ## Part 2: Application Deployment
 
@@ -227,17 +285,18 @@ Once the database is running, deploy the application on the DigitalOcean App Pla
 
 ### 2. Configure the App
 
--   **Name**: A descriptive name, e.g., `blog-web`.
+-   **Name**: `alexthola-blog`, as in `.do/app.yaml`. The commands in `.claude/commands` look the app up by this name.
 -   **Region**: Match the database droplet's region.
--   **Instance Size**: Basic is sufficient. No Professional-tier upgrade is needed since the app reaches SurrealDB over public HTTPS (via Caddy), not VPC private networking.
+-   **Instance Size**: `.do/app.yaml` uses `professional-xs`. A Basic size also works.
+-   **Health check**: Set the path to `/ready`, so that visitors reach an instance only once it has its database. If you also set a liveness check, use `/health`: a restart does not help when the database is down.
 -   **HTTP Port**: Set to `8080`.
 
 ### 3. Set Environment Variables
 
-Add the following as **encrypted** environment variables in the app's settings.
+Add these in the app's settings. Mark every name and password as **encrypted**.
 
 ```
-RUST_LOG=info
+RUST_ENV=production
 LEPTOS_SITE_ADDR=0.0.0.0:8080
 LEPTOS_SITE_ROOT=site
 LEPTOS_HASH_FILES=true
@@ -246,14 +305,20 @@ SURREAL_NS=production
 SURREAL_DB=alexthola_blog
 SURREAL_ROOT_USER=root
 SURREAL_ROOT_PASS=YOUR_SECURE_PASSWORD
+SMTP_HOST=smtp.example.com
+SMTP_USER=you@example.com
+SMTP_PASSWORD=YOUR_MAIL_PASSWORD
 ```
 
 **Notes**:
-- `SURREAL_ADDRESS` points at the Caddy reverse proxy set up in Part 1b. TLS is terminated on the droplet; SurrealDB auth (`SURREAL_ROOT_USER`/`SURREAL_ROOT_PASS`) gates access.
-- Mark `SURREAL_ROOT_PASS`, `SURREAL_NS`, `SURREAL_DB`, and `SURREAL_ROOT_USER` as encrypted (`type: SECRET`) in the App spec.
-- Prior versions of this guide used an SSH tunnel or a private-IP direct connection; both have been retired. The tunnel scripts (`scripts/tunnel.sh`) remain in the repo and are still wired into the Dockerfile entrypoint, but only as a no-op shim:
-  - **Leave `TUNNEL_HOST` unset** in App Platform. With `TUNNEL_HOST` empty, `tunnel.sh` logs `No TUNNEL_HOST set, starting app without tunnel` and `exec`s `/app/blog` directly.
-  - Verify on first deploy: `doctl apps logs <APP_ID> --type=run | grep 'No TUNNEL_HOST set'`. If you see autossh log lines instead, the env var is being inherited from somewhere — clear it before re-deploying, since with `TUNNEL_HOST` set but tunnel keys missing or autossh failing, `tunnel.sh` currently falls through to `exec /app/blog` anyway and the deploy will look healthy while routing is wrong.
+- `RUST_ENV=production` turns on the strict security headers. The server then refuses to start without a database login. The Docker image sets it too.
+- Browsers remember the HTTPS header for a year. Turn production mode on only when the domain serves HTTPS for good.
+- Without the three `SMTP_` variables the site runs, but the contact form cannot send.
+- `ACTIVITY_API_KEY` allows creating notes over HTTP. Leave it out to refuse every such request.
+- Changes to `.do/app.yaml` are applied by [App Settings](#7-apply-settings-automatically). Set secret values in the dashboard.
+- `SURREAL_ADDRESS` points at the Caddy reverse proxy set up in Part 1b. TLS is terminated on the droplet. SurrealDB auth (`SURREAL_ROOT_USER`/`SURREAL_ROOT_PASS`) gates access.
+- `/notes` and `/references` show outside activity once these are set: `GITHUB_ACTIVITY_USER` for GitHub, and `X_USER_ID` with `X_BEARER_TOKEN` (as `type: SECRET`) for X. See [Activity Sync](wiki/Architecture.md#activity-sync) for what is stored and what X charges for.
+- `.do/app.yaml` starts `/app/blog` directly. `scripts/tunnel.sh`, the default command of the image, is for running it elsewhere behind an SSH tunnel.
 
 ### 4. Deploy
 
@@ -269,31 +334,40 @@ After the app is live, point your domain to it.
 
 ### 6. Initialize the Database
 
-The final step is to apply the database schema.
+The site applies the migrations each time it starts, so there is nothing to do.
+A version whose migrations fail does not start. To apply them from your own
+computer, in a checkout of the deployed version, with `curl` and `jq`:
 
 ```bash
-# Set environment variables locally
 export SURREAL_ADDRESS="https://db.YOUR_DOMAIN:8443"
 export SURREAL_NS="production"
 export SURREAL_DB="alexthola_blog"
 export SURREAL_ROOT_USER="root"
 export SURREAL_ROOT_PASS="YOUR_SECURE_PASSWORD"
-
-# Apply migrations through the Caddy proxy in numeric order.
-# `surreal sql` does not abort on per-statement errors, so loop file-by-file
-# and stop on the first non-zero exit so a partial schema can't go unnoticed.
-set -e
-for migration in migrations/00*.surql; do
-  echo "Applying ${migration}..."
-  surreal sql \
-    --conn "$SURREAL_ADDRESS" \
-    --user "$SURREAL_ROOT_USER" --pass "$SURREAL_ROOT_PASS" \
-    --ns "$SURREAL_NS" --db "$SURREAL_DB" \
-    < "$migration"
-done
+scripts/apply_migrations.sh
 ```
 
+The script stops at the first statement that fails. Do not use `surreal sql` or
+`surreal import` instead: the first hides failed statements, and the second
+skips events.
+
 **Note**: SurrealDB on port 8000 is bound to `127.0.0.1` and not opened in UFW, so direct `http://PUBLIC_IP:8000` connections are unreachable from off-droplet. Run all admin traffic through the public Caddy endpoint (`db.YOUR_DOMAIN:8443`) or SSH into the droplet and run `surreal sql` locally against `http://localhost:8000`.
+
+### 7. Apply Settings Automatically
+
+DigitalOcean reads `.do/app.yaml` only when the app is created. The workflow
+`app-settings.yml` applies later changes when they reach `master`. It keeps
+secrets, variables that exist only in the dashboard, and the instance size and
+count. Something removed from the file therefore has to be removed in the
+dashboard too.
+
+It needs a token once:
+
+1. In the DigitalOcean dashboard, under **API**, generate a token with custom scopes: `app:read` and `app:update`.
+2. In the GitHub repository, under **Settings**, **Secrets and variables**, **Actions**, add it as `DIGITALOCEAN_ACCESS_TOKEN`.
+
+Without the token the workflow warns and changes nothing. When the token
+expires, the workflow fails.
 
 ## Troubleshooting Guide
 
@@ -329,7 +403,7 @@ Check the application's runtime logs for errors. You can do this in the DigitalO
 doctl apps logs <YOUR_APP_ID> --type=run --follow
 ```
 
-Common causes:
+The server reports what is wrong with its settings when it starts. Common causes:
 -   Missing or incorrect environment variables.
 -   Database connection failure (check firewall and `SURREAL_ADDRESS`).
 -   Incorrect port binding (the application must bind to `0.0.0.0:8080`).
@@ -349,7 +423,7 @@ Common causes:
     ```bash
     curl http://localhost:8000/health
     ```
-    If this fails, the database service is not running correctly. If it succeeds, the issue is likely with the firewall or the private network connection from the App Platform.
+    If this fails, the database service is not running correctly. If it succeeds, check Caddy with `curl https://db.YOUR_DOMAIN:8443/health` from your own computer, then `SURREAL_ADDRESS` in App Platform.
 
 ### Domain Not Propagating
 
@@ -377,7 +451,7 @@ If the issue persists after several hours, double-check the DNS records in your 
 
 **Monthly Tasks**
 -   Review application and database logs for unusual activity.
--   Update dependencies with `cargo update` and run tests before deploying.
+-   Update dependencies with `cargo update` and run `make test` and `make security` before deploying.
 -   Verify that database backups are being created successfully.
 
 **Quarterly Tasks**
@@ -395,7 +469,7 @@ doctl apps logs <APP_ID> --type=run --follow
 doctl apps restart <APP_ID>
 
 # Create a manual database backup
-surreal export --conn $SURREAL_ADDRESS --user $SURREAL_ROOT_USER --pass $SURREAL_ROOT_PASS --ns $SURREAL_NS --db $SURREAL_DB backup.surql
+surreal export --endpoint $SURREAL_ADDRESS --user $SURREAL_ROOT_USER --pass $SURREAL_ROOT_PASS --ns $SURREAL_NS --db $SURREAL_DB backup.surql
 
 # List droplets by tag
 doctl compute droplet list --tag-name blog
@@ -410,15 +484,14 @@ curl http://169.254.169.254/metadata/v1/id
 
 -   **Droplet Sizing**: The $12/month Droplet (2GB RAM) is recommended; the 1GB option can cause out-of-memory errors.
 -   **Build Optimization**: The `Dockerfile` uses `CARGO_BUILD_JOBS=2` to limit parallel rustc instances and purges the `target/` directory before Kaniko's filesystem snapshot. Without this, the multi-GB build cache causes DO's builder to run out of memory.
--   **VPC Networking**: Only source-built apps (Dockerfile on DO) get VPC access. Deploying from a pre-built DOCR image does **not** provide VPC networking, even on Professional tier.
--   **CSS Hashing**: `hash-files = true` must be set in both Cargo.toml (runtime) and the Dockerfile build env (`LEPTOS_HASH_FILES=true`). A mismatch causes CSS 404 errors because filenames are hashed on disk but the HTML references unhashed URLs.
+-   **CSS Hashing**: `LEPTOS_HASH_FILES` overrides `hash-files` in Cargo.toml, both when building and when running. If the two differ, the CSS answers 404.
 -   **DNS Propagation**: DNS changes can take up to two hours to fully propagate.
 
 ### Cost and Scaling
 
 | Service                      | Monthly Cost |
 | ---------------------------- | ------------ |
-| App Platform (Professional)  | $12.00       |
+| App Platform                 | $12.00       |
 | SurrealDB Droplet            | $12.00       |
 | Droplet Backups              | $2.40        |
 | **Total**                    | **$26.40**   |
@@ -427,6 +500,3 @@ Consider upgrading resources when:
 -   Sustained CPU usage above 70% on the app.
 -   Sustained memory usage above 80% on the Droplet.
 -   Consistently slow database queries.
-
----
-*Last updated: 2026-03-27*

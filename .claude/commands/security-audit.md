@@ -13,8 +13,9 @@ doctl compute droplet list --format ID,Name,PublicIPv4,PrivateIPv4,Status --no-h
 ```
 For each droplet, check what ports are publicly accessible:
 ```bash
-# Check common dangerous ports from outside
-for port in 8000 5432 3306 6379 27017; do
+# Check common dangerous ports from outside. 8443 is Caddy in front of SurrealDB
+# and has to be open; the others have to be closed.
+for port in 8000 8443 5432 3306 6379 27017; do
   timeout 3 bash -c "echo >/dev/tcp/DROPLET_PUBLIC_IP/$port" 2>/dev/null && echo "OPEN: port $port" || echo "CLOSED: port $port"
 done
 ```
