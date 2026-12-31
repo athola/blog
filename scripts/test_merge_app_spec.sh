@@ -52,6 +52,13 @@ if scripts/merge_app_spec.py .do/app.yaml "$work/masked.yaml" >/dev/null 2>&1; t
     exit 1
 fi
 
+sed 's/type: SECRET, value: "EV\[1:live:pass\]"/value: "plain"/' "$work/live.yaml" >"$work/plain.yaml"
+if scripts/merge_app_spec.py .do/app.yaml "$work/plain.yaml" >/dev/null 2>"$work/log"; then
+    echo "error: a password in plain text was accepted" >&2
+    exit 1
+fi
+grep -q 'SURREAL_ROOT_PASS is not encrypted' "$work/log"
+
 # The whole script, with a stand-in for docker, which runs doctl.
 mkdir "$work/bin"
 cat >"$work/bin/docker" <<'SH'

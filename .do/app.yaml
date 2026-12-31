@@ -45,8 +45,8 @@ services:
         value: athola
       # Set the secret values in the DO dashboard. app-settings.yml applies the
       # rest of this file on every push to master, and keeps those values.
+      # Not a secret: anyone can look up the address
       - key: SURREAL_ADDRESS
-        type: SECRET
       - key: SURREAL_NS
         type: SECRET
       - key: SURREAL_DB

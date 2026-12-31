@@ -25,9 +25,6 @@ def name_of(entry):
 
 def merge(wanted, live):
     if isinstance(wanted, dict) and isinstance(live, dict):
-        if "value" in live and "key" in wanted and "value" not in wanted:
-            # A variable that is set in the dashboard, encrypted or not.
-            return live
         merged = dict(live)
         for key, value in wanted.items():
             if key not in live:
@@ -45,17 +42,16 @@ def merge(wanted, live):
 
 
 def check_secrets(spec, warn):
-    """Drops secrets without a value, and refuses any that is not encrypted."""
+    """Drops variables without a value, and refuses secrets that are not encrypted."""
     for owner in [spec, *spec.get("services", []), *spec.get("jobs", [])]:
         kept = []
         for env in owner.get("envs", []):
-            if env.get("type") == "SECRET":
-                value = env.get("value")
-                if not value:
-                    warn(f"{env['key']} has no value in the live app, so it stays unset")
-                    continue
-                if not value.startswith("EV["):
-                    raise ValueError(f"{env['key']} is not encrypted in the live spec")
+            value = env.get("value")
+            if not value:
+                warn(f"{env['key']} has no value in the live app, so it stays unset")
+                continue
+            if env.get("type") == "SECRET" and not value.startswith("EV["):
+                raise ValueError(f"{env['key']} is not encrypted in the live spec")
             kept.append(env)
         if "envs" in owner:
             owner["envs"] = kept
