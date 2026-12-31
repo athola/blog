@@ -14,7 +14,7 @@
 | `claude.yml`, `claude-code-review.yml` | Mentions, and pull requests by other people | Claude's answers and reviews |
 
 **None of these stops a deployment.** DigitalOcean deploys every push to
-`master` by itself. To keep failing code off `master`, require checks in the
+the branch in the live settings by itself, which `.do/app.yaml` sets to `master`. To keep failing code off `master`, require checks in the
 repository settings. Most of these only run when certain files change, and a
 required check that doesn't run blocks the pull request for good. So require only
 the ones that always run, or take the `paths` filter out of the others first.

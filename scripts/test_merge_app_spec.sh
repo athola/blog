@@ -19,6 +19,7 @@ services:
     health_check: {http_path: /health}
     envs:
       - {key: SURREAL_ROOT_PASS, type: SECRET, value: "EV[1:live:pass]"}
+      - {key: SURREAL_ADDRESS, value: "https://db.example.com"}
       - {key: X_BEARER_TOKEN, type: SECRET, value: "EV[1:live:token]"}
       - {key: RUST_ENV, value: development}
 YAML
@@ -33,6 +34,7 @@ web = spec["services"][0]
 envs = {env["key"]: env.get("value") for env in web["envs"]}
 assert envs["SURREAL_ROOT_PASS"] == "EV[1:live:pass]", "a live secret is lost"
 assert envs["X_BEARER_TOKEN"] == "EV[1:live:token]", "a variable from the dashboard is lost"
+assert {"key": "SURREAL_ADDRESS", "value": "https://db.example.com"} in web["envs"]
 assert envs["RUST_ENV"] == "production", "the repository does not win"
 assert "SMTP_HOST" not in envs, "a secret without a value is sent"
 assert web["health_check"]["http_path"] == "/ready"

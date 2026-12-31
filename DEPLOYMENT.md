@@ -117,7 +117,8 @@ have this gap.
 
 1. Before merging, run the two commands above with the branch that has the new version instead of `master`, and its name after `install`. This tries the move and changes nothing. It must end with `Set up.`
 2. Check that `SURREAL_ADDRESS` in App Platform is `https://db.YOUR_DOMAIN:8443`, and that `SURREAL_ROOT_USER` and `SURREAL_ROOT_PASS` are the login in `/etc/surrealdb/env`.
-3. Merge. The droplet moves within five minutes, and the site returns when the deployment is done.
+3. Check that App Platform will deploy the merge: either the app already follows `master` (`doctl apps spec get APP_ID`, under `github`), or `DIGITALOCEAN_ACCESS_TOKEN` is set, so that [App Settings](#7-apply-settings-automatically) makes it follow `master`. Otherwise the droplet moves and the old application stays, without a database.
+4. Merge. The droplet moves within five minutes, and the site returns when the deployment is done.
 
 If the droplet did not move, the new application stops at its start, because it
 cannot apply the migrations to 2.x. Read the journal on the droplet, and deploy

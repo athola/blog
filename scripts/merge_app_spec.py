@@ -25,6 +25,9 @@ def name_of(entry):
 
 def merge(wanted, live):
     if isinstance(wanted, dict) and isinstance(live, dict):
+        if "value" in live and "key" in wanted and "value" not in wanted:
+            # A variable that is set in the dashboard, encrypted or not.
+            return live
         merged = dict(live)
         for key, value in wanted.items():
             if key not in live:
