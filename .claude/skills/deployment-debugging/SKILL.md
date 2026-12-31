@@ -26,7 +26,7 @@ description: Use when diagnosing DigitalOcean App Platform deployment failures, 
 ### Every page answers 503
 - **Meaning**: `/health` answers 200 but `/ready` and the pages answer 503 until the database is connected.
 - **Check**: The run log names the reason. Then try `curl https://db.DOMAIN:8443/health`. On the droplet, use `systemctl status surrealdb caddy`, and `tcpdump -i eth0 port 8443 -nn` to see whether requests arrive.
-- **Version**: A 4.x app cannot talk to a 2.x server. See "Upgrading SurrealDB" in `DEPLOYMENT.md`.
+- **Version**: A 4.x app cannot talk to a 2.x server. See "Moving from SurrealDB 2.x to 4.x" in `DEPLOYMENT.md`.
 
 ### Secrets are lost after a spec update
 - **Symptom**: The log shows `${SURREAL_ADDRESS}` literally, or a setting is missing.
@@ -37,5 +37,5 @@ description: Use when diagnosing DigitalOcean App Platform deployment failures, 
 - `server/src/config.rs`: settings, and what the server reports about them
 - `server/src/database.rs`: connection and sign-in
 - `server/src/router.rs`: routes, `/health` and `/ready`
-- `.do/app.yaml`: app spec. A push does not apply changes to it.
+- `.do/app.yaml`: app spec. `app-settings.yml` merges it into the live spec on a push to `master`, if `DIGITALOCEAN_ACCESS_TOKEN` is set.
 - `Dockerfile`, `scripts/test_image.sh`: the image, and the test CI runs on it

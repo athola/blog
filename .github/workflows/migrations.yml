@@ -10,6 +10,8 @@ on:
       - "scripts/validate_migrations.sh"
       - "scripts/apply_migrations.sh"
       - "scripts/test_apply_migrations.sh"
+      - "scripts/update_database_server.sh"
+      - "scripts/test_update_database_server.sh"
       - ".github/actions/**"
       - ".github/workflows/migrations.yml"
   push:
@@ -30,6 +32,14 @@ jobs:
       run: ./scripts/validate_migrations.sh
     - name: Migrate a database with old rows
       run: ./scripts/test_apply_migrations.sh
+
+  database-server-update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+    - name: Update a server from SurrealDB 2.6.5
+      run: ./scripts/test_update_database_server.sh
 
   migration-integration-tests:
     runs-on: ubuntu-latest

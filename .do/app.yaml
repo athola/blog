@@ -18,7 +18,8 @@ services:
     # Explicit run command ensures Dockerfile binary is used.
     run_command: /app/blog
 
-    # Runtime configuration
+    # Runtime configuration. The live app decides these two: change them in the
+    # DO dashboard, because they set the price.
     instance_count: 1
     instance_size_slug: professional-xs
 
@@ -42,9 +43,8 @@ services:
       # Public GitHub activity shown on /notes and /references.
       - key: GITHUB_ACTIVITY_USER
         value: athola
-      # Set the secret values in the DO dashboard. Changes to this file are not
-      # applied by a deploy: use `doctl apps update` with a spec that starts from
-      # `doctl apps spec get`, which carries the encrypted values.
+      # Set the secret values in the DO dashboard. app-settings.yml applies the
+      # rest of this file on every push to master, and keeps those values.
       - key: SURREAL_ADDRESS
         type: SECRET
       - key: SURREAL_NS
@@ -118,7 +118,7 @@ static_sites: []
 # Worker services (none needed)
 workers: []
 
-# Jobs (none; migrations are applied by hand, see DEPLOYMENT.md)
+# Jobs (none; the site applies the migrations when it starts)
 jobs: []
 
 # Ingress rules

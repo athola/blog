@@ -132,3 +132,6 @@ jobs:
           if errors:
               sys.exit("\n".join(errors))
           PY
+
+      - name: Merge it into a live spec
+        run: ./scripts/test_merge_app_spec.sh

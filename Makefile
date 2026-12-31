@@ -55,7 +55,7 @@ help:
 	@echo "Testing:"
 	@echo "  test                : Run every test, including server integration"
 	@echo "  test-server-integration : Server integration tests only (needs surreal)"
-	@echo "  test-email          : Email-focused nextest suite"
+	@echo "  test-email          : Tests of e-mail addresses and settings"
 	@echo "  test-migrations     : Database migration tests only (needs surreal)"
 	@echo "  test-coverage       : Generate lcov coverage report"
 	@echo "  test-coverage-html  : Generate HTML coverage report"
@@ -186,7 +186,7 @@ test-report: install-test-tools
 
 test-email: install-test-tools
 	$(ECHO_PREFIX) Running email-focused tests
-	@cargo nextest run --workspace --exclude frontend -- email
+	@cargo nextest run --workspace --exclude frontend -- mail
 
 # "functions have mismatched data" warnings are expected: generic and inline
 # functions are compiled into several crates.

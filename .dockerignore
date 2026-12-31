@@ -8,6 +8,8 @@ README.md
 .env*
 .github/
 scripts/
+!scripts/apply_migrations.sh
+!scripts/start.sh
 !scripts/tunnel.sh
 .DS_Store
 Thumbs.db

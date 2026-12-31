@@ -69,6 +69,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     autossh \
     ca-certificates \
     curl \
+    jq \
     openssh-client \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -r appuser && useradd -r -g appuser appuser
@@ -79,12 +80,16 @@ WORKDIR /app
 # Copy the binary, hash file, site content, and config files from the builder stage.
 # Artifacts were extracted to /artifacts/ to avoid Kaniko snapshotting the full target/ dir.
 # They stay owned by root, so the running server cannot change its own program.
-COPY --from=builder /artifacts/server /app/blog
+COPY --from=builder /artifacts/server /app/server
 COPY --from=builder /artifacts/hash.txt /app/hash.txt
 COPY --from=builder /artifacts/site /app/site
 COPY --from=builder /artifacts/Cargo.toml /app/Cargo.toml
 
-RUN chmod +x /app/blog
+# /app/blog applies the migrations, then starts the server
+COPY migrations /app/migrations
+COPY scripts/apply_migrations.sh /app/scripts/apply_migrations.sh
+COPY scripts/start.sh /app/blog
+RUN chmod 755 /app/server /app/blog /app/scripts/apply_migrations.sh
 
 # Copy tunnel wrapper script
 COPY scripts/tunnel.sh /app/tunnel.sh

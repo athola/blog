@@ -5,7 +5,8 @@
 | `rust.yml` | Pull requests and `master`, when code, migrations, styles or static files change | Formatting, clippy, every test in debug mode and most in release mode, coverage, WASM size |
 | `docker-build-test.yml` | Pull requests and `master`, when something in the image changes | Lints and scans the Dockerfile, builds the image, runs it as App Platform does and opens it in a browser |
 | `ci-docker-pr.yml` | Pull requests that change the Dockerfile or a `Cargo.toml` | In seconds: that the Dockerfile copies every crate and installs what the build needs |
-| `migrations.yml` | Pull requests and `master`, when migrations or their scripts change | Syntax of `migrations/*.surql`, an upgrade of a database with old rows, and the migration tests |
+| `migrations.yml` | Pull requests and `master`, when migrations or their scripts change | Syntax of `migrations/*.surql`, an upgrade of a database with old rows, an update of the database server from 2.6.5, and the migration tests |
+| `app-settings.yml` | `master`, when `.do/app.yaml` changes, or by hand | Nothing: it applies the settings to the live app, see `DEPLOYMENT.md` |
 | `markdown.yml` | Pull requests and `master`, when Markdown changes | `make lint-md` |
 | `secrets-scan.yml` | Every pull request, `master`, weekly | gitleaks over the whole history |
 | `audit.yml` | Changes to `Cargo.lock`, weekly | `cargo audit` |

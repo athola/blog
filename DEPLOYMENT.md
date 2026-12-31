@@ -78,145 +78,54 @@ system_info:
 final_message: "Droplet setup is complete. SSH into the Droplet to set the database password and configure the firewall."
 ```
 
-### Upgrading SurrealDB (2.x to 4.x)
+### Automatic Updates
 
-The application pins the `surrealdb` client to 4.1.6. A 4.x client cannot talk
-to a 2.x server (both the protocol and the on-disk storage format changed), so
-an existing droplet must be upgraded to 4.x **in the same change window as the
-4.x application deploy**. Upgrading the droplet ahead of the app deploy takes
-the live site down, because the currently deployed 2.x app cannot reach a 4.x
-server.
-
-Because the storage format changed, export on 2.x and re-import on 4.x rather
-than swapping the binary in place. Merging to `master` deploys the application
-straight away, so run the first script well before that. It leaves the live
-database running.
-
-**Before you start:** the new service listens on `127.0.0.1` only, behind
-Caddy. Check that `SURREAL_ADDRESS` in App Platform is
-`https://db.YOUR_DOMAIN:8443` and that `https://db.YOUR_DOMAIN:8443/health`
-answers. If the application still uses the private address on port 8000, set up
-[Caddy](#part-1b-tls-reverse-proxy-caddy) first, or it loses the database.
-
-Save each script on the droplet and run it as root with `bash`. Do not paste the
-lines into a shell: a failure must stop the script, not close your session. `NS`
-and `DB` must match `SURREAL_NS` and `SURREAL_DB` in App Platform. They are not
-in `/etc/surrealdb/env`, and an export with the wrong names succeeds but is
-empty.
-
-The scripts apply the migrations of the version you are about to deploy. Copy
-them to the droplet from a checkout of that version, and install `jq` there:
+`scripts/update_database_server.sh` keeps the droplet at the version set in
+`scripts/install_surrealdb.sh` on `master`. The droplet asks for it every five
+minutes, so nothing has to log in to the droplet. Set it up once, as root on the
+droplet. The **Console** button in the DigitalOcean dashboard opens a shell in
+the browser:
 
 ```bash
-ssh root@YOUR_DROPLET_IP 'apt-get install -y jq && mkdir -p /root/blog'
-scp -r migrations scripts root@YOUR_DROPLET_IP:/root/blog/
+curl -fsSLo /root/update.sh https://raw.githubusercontent.com/athola/blog/master/scripts/update_database_server.sh
+bash /root/update.sh install
 ```
 
-SurrealDB 4 needs glibc 2.34 or later, which Ubuntu has had since 22.04. Check
-the droplet with `ldd --version`.
+It first tries the update with a copy of the live data, and sets up the timer
+only if that worked. For each new version it then:
 
-`/root/upgrade-1-prepare.sh` installs 4.1.6 beside the old binary, exports the
-live data and rehearses the import and the migrations:
+1. starts the new version beside the running one, with a copy of the data;
+2. applies the migrations to the copy and compares the number of rows in every table;
+3. moves the service to the copy. If the new version does not start, the service goes back to the old one, and that version is not tried again.
 
-```bash
-#!/bin/bash
-set -euo pipefail
-set -a; source /etc/surrealdb/env; set +a
-NS=production; DB=alexthola_blog
-OLD=/root/.surrealdb/surreal   # the 2.x binary the service runs now
-NEW=/usr/local/bin/surreal-4.1.6
+The database is away for a few seconds. Changes made while the data is copied,
+usually a few seconds too, are lost. The old data stays in `/var/lib/surrealdb`:
+delete it by hand once you no longer need it.
 
-# 1. Install 4.1.6 beside the old binary.
-curl -fsSL https://download.surrealdb.com/v4.1.6/surreal-v4.1.6.linux-amd64.tgz -o /tmp/surreal.tgz
-echo "691ce7915ef2f4e4fb6f6bd2fa83e17a10e1a7a85f2016369b26bc6b9cdda759  /tmp/surreal.tgz" | sha256sum --check
-mkdir -p /tmp/surreal-4 && tar -xzf /tmp/surreal.tgz -C /tmp/surreal-4
-install -m 755 /tmp/surreal-4/surreal "$NEW"
+Read what it did with `journalctl -u update-surrealdb`. Pause it with
+`systemctl disable --now update-surrealdb.timer`.
 
-# 2. Export from the running 2.x server. Later versions renamed `string::is::email` to
-#    `string::is_email`, so fix the schema lines and leave the posts alone.
-"$OLD" export --endpoint http://127.0.0.1:8000 \
-  --user "$SURREAL_USER" --pass "$SURREAL_PASS" --ns "$NS" --db "$DB" \
-  /root/backup-2x.surql
-sed '/^DEFINE /s/string::is::/string::is_/g' /root/backup-2x.surql > /root/import-4x.surql
-grep -q '^INSERT' /root/import-4x.surql || { echo "The export is empty: check NS and DB"; exit 1; }
+The droplet runs what is on `master`, so whoever can push there controls the
+database. Protect the branch.
 
-# 3. Rehearse on a throwaway 4.1.6 server.
-"$NEW" start --user root --pass rehearsal --bind 127.0.0.1:8001 memory &
-trap "kill $!" EXIT
-sleep 5
-"$NEW" import --endpoint http://127.0.0.1:8001 --user root --pass rehearsal \
-  --ns "$NS" --db "$DB" /root/import-4x.surql
-login=root:rehearsal
-posts() {
-  curl -fsS -u "$login" -H 'Accept: application/json' \
-    -H "Surreal-NS: $NS" -H "Surreal-DB: $DB" http://127.0.0.1:8001/sql \
-    --data 'SELECT title, slug, created_at, updated_at FROM post ORDER BY slug;' |
-    jq -c '.[0].result'
-}
-before=$(posts)
-SURREAL_ADDRESS=http://127.0.0.1:8001 SURREAL_NS=$NS SURREAL_DB=$DB \
-  SURREAL_ROOT_USER=root SURREAL_ROOT_PASS=rehearsal \
-  /root/blog/scripts/apply_migrations.sh
-[ "$before" = "$(posts)" ] || { echo "The migrations changed addresses or dates of posts"; exit 1; }
-echo "Ready to upgrade"
-```
+### Moving from SurrealDB 2.x to 4.x
 
-If it ends with `Ready to upgrade`, save the systemd unit from the cloud-init
-script above as `/root/surrealdb-4x.service`, without the indentation. It runs
-`/usr/local/bin/surreal` on `surrealkv:///var/lib/surrealdb/data`.
+A 2.x application cannot talk to a 4.x server, nor the other way round. So the
+site has no database from the moment the droplet has moved until DigitalOcean
+has built the new application, about 15 minutes. Later updates within 4.x don't
+have this gap.
 
-Then start the change window. Posts edited since the export are not in it, so
-run the first script again if there were any. `/root/upgrade-2-switch.sh` stops
-2.x and starts 4.1.6 with the data:
+1. Before merging, run the two commands above with the branch that has the new version instead of `master`, and its name after `install`. This tries the move and changes nothing. It must end with `Set up.`
+2. Check that `SURREAL_ADDRESS` in App Platform is `https://db.YOUR_DOMAIN:8443`, and that `SURREAL_ROOT_USER` and `SURREAL_ROOT_PASS` are the login in `/etc/surrealdb/env`.
+3. Merge. The droplet moves within five minutes, and the site returns when the deployment is done.
 
-```bash
-#!/bin/bash
-set -euo pipefail
-set -a; source /etc/surrealdb/env; set +a
-NS=production; DB=alexthola_blog
-NEW=/usr/local/bin/surreal-4.1.6
-UNIT=/etc/systemd/system/surrealdb.service
+If the droplet did not move, the new application stops at its start, because it
+cannot apply the migrations to 2.x. Read the journal on the droplet, and deploy
+again once it has moved.
 
-# Stop before touching the live database if anything is missing.
-test -x "$NEW"
-test -s /root/import-4x.surql
-test -x /root/blog/scripts/apply_migrations.sh
-grep -q 'surrealkv:///var/lib/surrealdb/data$' /root/surrealdb-4x.service
-test ! -e /root/surrealdb-2x.service   # left by an earlier run: roll back first
-test ! -e /var/lib/surrealdb/data   # left by an earlier run: delete it first
-
-# 4. Stop 2.x. Its data in /var/lib/surrealdb/data.db stays where it is.
-cp -a "$UNIT" /root/surrealdb-2x.service
-systemctl stop surrealdb
-
-# 5. Start 4.1.6 on an empty data directory.
-install -m 755 "$NEW" /usr/local/bin/surreal
-install -m 644 /root/surrealdb-4x.service "$UNIT"
-systemctl daemon-reload
-systemctl enable --now surrealdb
-for _ in $(seq 30); do
-  curl -fs http://127.0.0.1:8000/health && break
-  sleep 1
-done
-
-# 6. Import, migrate, then print the counts to compare with the old site.
-/usr/local/bin/surreal import --endpoint http://127.0.0.1:8000 \
-  --user "$SURREAL_USER" --pass "$SURREAL_PASS" --ns "$NS" --db "$DB" \
-  /root/import-4x.surql
-SURREAL_ADDRESS=http://127.0.0.1:8000 SURREAL_NS=$NS SURREAL_DB=$DB \
-  SURREAL_ROOT_USER=$SURREAL_USER SURREAL_ROOT_PASS=$SURREAL_PASS \
-  /root/blog/scripts/apply_migrations.sh
-curl -fsS -u "$SURREAL_USER:$SURREAL_PASS" -H 'Accept: application/json' \
-  -H "Surreal-NS: $NS" -H "Surreal-DB: $DB" http://127.0.0.1:8000/sql \
-  --data 'SELECT count() FROM post GROUP ALL; SELECT count() FROM reference GROUP ALL;'
-```
-
-Then deploy the application.
-
-To roll back, stop the service, move `/root/surrealdb-2x.service` back to
-`/etc/systemd/system/surrealdb.service`, run `systemctl daemon-reload` and start
-it again. The 2.x binary and data are untouched. Before another attempt, delete
-`/var/lib/surrealdb/data`, or the import adds to the half-finished one. Redeploy the previous application version as well.
+To go back, pause the timer, copy `/var/lib/surrealdb/surrealdb-2.x.y.service`
+to `/etc/systemd/system/surrealdb.service`, run `systemctl daemon-reload` and
+`systemctl restart surrealdb`, and roll the application back in App Platform.
 
 ### Post-Provisioning Steps
 
@@ -405,7 +314,7 @@ SMTP_PASSWORD=YOUR_MAIL_PASSWORD
 - Browsers remember the HTTPS header for a year. Turn production mode on only when the domain serves HTTPS for good.
 - Without the three `SMTP_` variables the site runs, but the contact form cannot send.
 - `ACTIVITY_API_KEY` allows creating notes over HTTP. Leave it out to refuse every such request.
-- **A push does not apply changes to `.do/app.yaml`.** Set new variables in the dashboard, or with `doctl apps update` and a spec that starts from `doctl apps spec get`.
+- Changes to `.do/app.yaml` are applied by [App Settings](#7-apply-settings-automatically). Set secret values in the dashboard.
 - `SURREAL_ADDRESS` points at the Caddy reverse proxy set up in Part 1b. TLS is terminated on the droplet. SurrealDB auth (`SURREAL_ROOT_USER`/`SURREAL_ROOT_PASS`) gates access.
 - `/notes` and `/references` show outside activity once these are set: `GITHUB_ACTIVITY_USER` for GitHub, and `X_USER_ID` with `X_BEARER_TOKEN` (as `type: SECRET`) for X. See [Activity Sync](wiki/Architecture.md#activity-sync) for what is stored and what X charges for.
 - `.do/app.yaml` starts `/app/blog` directly. `scripts/tunnel.sh`, the default command of the image, is for running it elsewhere behind an SSH tunnel.
@@ -424,8 +333,9 @@ After the app is live, point your domain to it.
 
 ### 6. Initialize the Database
 
-Apply the schema from your own computer, in a checkout of the deployed version.
-It needs `curl` and `jq`, and is safe to run again:
+The site applies the migrations each time it starts, so there is nothing to do.
+A version whose migrations fail does not start. To apply them from your own
+computer, in a checkout of the deployed version, with `curl` and `jq`:
 
 ```bash
 export SURREAL_ADDRESS="https://db.YOUR_DOMAIN:8443"
@@ -441,6 +351,22 @@ The script stops at the first statement that fails. Do not use `surreal sql` or
 skips events.
 
 **Note**: SurrealDB on port 8000 is bound to `127.0.0.1` and not opened in UFW, so direct `http://PUBLIC_IP:8000` connections are unreachable from off-droplet. Run all admin traffic through the public Caddy endpoint (`db.YOUR_DOMAIN:8443`) or SSH into the droplet and run `surreal sql` locally against `http://localhost:8000`.
+
+### 7. Apply Settings Automatically
+
+DigitalOcean reads `.do/app.yaml` only when the app is created. The workflow
+`app-settings.yml` applies later changes when they reach `master`. It keeps
+secrets, variables that exist only in the dashboard, and the instance size and
+count. Something removed from the file therefore has to be removed in the
+dashboard too.
+
+It needs a token once:
+
+1. In the DigitalOcean dashboard, under **API**, generate a token with custom scopes: `app:read` and `app:update`.
+2. In the GitHub repository, under **Settings**, **Secrets and variables**, **Actions**, add it as `DIGITALOCEAN_ACCESS_TOKEN`.
+
+Without the token the workflow warns and changes nothing. When the token
+expires, the workflow fails.
 
 ## Troubleshooting Guide
 

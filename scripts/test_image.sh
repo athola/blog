@@ -59,23 +59,6 @@ docker run -d --name "$database" --network "$network" -p "127.0.0.1:$DB_PORT:800
     "$DB_IMAGE" start --user root --pass root --bind 0.0.0.0:8000 memory >/dev/null
 wait_for "$database" "http://127.0.0.1:$DB_PORT/health"
 
-export SURREAL_ADDRESS="http://127.0.0.1:$DB_PORT"
-export SURREAL_NS=test SURREAL_DB=test SURREAL_ROOT_USER=root SURREAL_ROOT_PASS=root
-scripts/apply_migrations.sh
-
-created=$(curl -fsS -u root:root -H 'Accept: application/json' \
-    -H 'Surreal-NS: test' -H 'Surreal-DB: test' --data-binary @- \
-    "$SURREAL_ADDRESS/sql" <<SQL
-CREATE author:test SET name = 'Test', email = 'test@example.com';
-CREATE post:test SET title = '$POST_TITLE', summary = 'A summary', body = 'Text',
-    tags = ['test'], author = author:test, is_published = true;
-SQL
-)
-if ! jq -e 'all(.[]; .status == "OK")' <<<"$created" >/dev/null; then
-    echo "error: the test post was refused: $created" >&2
-    exit 1
-fi
-
 # The LEPTOS_ settings come from the image itself, so the test fails without them.
 echo "Starting $image with: $run_command"
 # shellcheck disable=SC2086 # run_command is a command line, not one word
@@ -90,6 +73,20 @@ docker run -d --name "$site" --network "$network" -p "127.0.0.1:$SITE_PORT:8080"
 wait_for "$site" "http://127.0.0.1:$SITE_PORT/health"
 # The route in the App Platform health check; it answers 503 until the database does.
 wait_for "$site" "http://127.0.0.1:$SITE_PORT/ready"
+# The image has applied the migrations by now. Without them this is refused.
+created=$(curl -fsS -u root:root -H 'Accept: application/json' \
+    -H 'Surreal-NS: test' -H 'Surreal-DB: test' --data-binary @- \
+    "http://127.0.0.1:$DB_PORT/sql" <<SQL
+CREATE author:test SET name = 'Test', email = 'test@example.com';
+CREATE post:test SET title = '$POST_TITLE', summary = 'A summary', body = 'Text',
+    tags = ['test'], author = author:test, is_published = true;
+SQL
+)
+if ! jq -e 'all(.[]; .status == "OK")' <<<"$created" >/dev/null; then
+    echo "error: the test post was refused: $created" >&2
+    exit 1
+fi
+
 scripts/check_site.sh "http://127.0.0.1:$SITE_PORT" "$POST_TITLE"
 
 # Development mode would allow the first, and leave out the second.
