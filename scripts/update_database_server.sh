@@ -21,6 +21,8 @@ START_SECONDS=${START_SECONDS:-60}
 UNIT=/etc/systemd/system/surrealdb.service
 LOGIN=/etc/surrealdb/env
 DATA=/var/lib/surrealdb
+# The service can write to DATA, so nothing root relies on is kept there.
+STATE=/var/lib/update-surrealdb
 SELF=/usr/local/sbin/update-surrealdb
 TRIAL=127.0.0.1:8001
 
@@ -71,6 +73,8 @@ live=127.0.0.1:${bind##*:}
 
 running=$(curl -fsS --max-time 10 "http://$live/version") || fail "the database does not answer on $live"
 running=${running#surrealdb-}
+[[ $running =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unexpected version $running"
+install -d -m 700 "$STATE"
 
 enable_timer() {
     install -m 755 "$0" "$SELF"
@@ -105,7 +109,7 @@ fi
 echo "SurrealDB $running is running and $branch asks for $version"
 
 # A version that failed after the switch cost some downtime. Not every five minutes.
-failed="$DATA/failed-$version"
+failed="$STATE/failed-$version"
 if [ "$mode" = run ] && [ -e "$failed" ]; then
     fail "$version failed before. To try again, delete $failed"
 fi
@@ -142,7 +146,7 @@ umask 077
 
 # Usage: sql HOST:PORT NAMESPACE DATABASE STATEMENTS. Prints the results.
 # The login goes through a file, because everybody can read the arguments.
-jq -rn --arg login "$user:$pass" '"user = " + ($login | tojson)' >"$work/login"
+LOGIN_TEXT="$user:$pass" jq -rn '"user = " + (env.LOGIN_TEXT | tojson)' >"$work/login"
 sql() {
     local headers=(-H 'Accept: application/json')
     [ -z "$2" ] || headers+=(-H "Surreal-NS: $2" -H "Surreal-DB: $3")
@@ -181,12 +185,16 @@ done
 list=$(databases "$live")
 [ -n "$list" ] || fail "the running server has no database"
 
-if curl -fs --max-time 5 "http://$TRIAL/health"; then fail "port ${TRIAL##*:} is in use"; fi
+if [ -n "$(ss -Hltn "sport = :${TRIAL##*:}")" ]; then fail "port ${TRIAL##*:} is in use"; fi
 copy="$DATA/data-$version"
 [ "$mode" = run ] || copy="$work/data"
 # Left over from an attempt that stopped before the switch, or that was rolled back.
-if [ -e "$copy" ]; then mv "$copy" "$copy.unused-$(date +%s)"; fi
-install -d -o surrealdb -g surrealdb -m 700 "$copy"
+if [ "$mode" = run ]; then
+    # shellcheck disable=SC2016 # for the other shell to expand
+    runuser -u surrealdb -- sh -c '[ ! -e "$1" ] || mv "$1" "$1.unused-$(date +%s)"; mkdir -m 700 "$1"' sh "$copy"
+else
+    install -d -o surrealdb -g surrealdb -m 700 "$copy"
+fi
 export SURREAL_USER="$user" SURREAL_PASS="$pass"
 runuser -u surrealdb -- "$new" start --log warn --bind "$TRIAL" "surrealkv://$copy" &
 trial=$!
@@ -195,6 +203,9 @@ for _ in $(seq 60); do
     kill -0 "$trial" || fail "SurrealDB $version does not start"
     sleep 1
 done
+# The login goes there next, so make sure that it is this server that answers.
+ss -Hltnp "sport = :${TRIAL##*:}" | grep -q "pid=$(pgrep -P "$trial")," ||
+    fail "another program answers on $TRIAL"
 
 while read -r namespace database; do
     echo "Copying $namespace/$database"
@@ -229,7 +240,7 @@ fi
 
 # --- Switch
 
-cp -a "$UNIT" "$DATA/surrealdb-$running.service"
+cp -a "$UNIT" "$STATE/surrealdb-$running.service"
 cat >"$work/unit" <<UNIT
 [Unit]
 Description=SurrealDB Database
@@ -259,7 +270,7 @@ done
 
 echo "SurrealDB $version did not start, so going back to $running" >&2
 touch "$failed"
-cp -a "$DATA/surrealdb-$running.service" "$UNIT"
+cp -a "$STATE/surrealdb-$running.service" "$UNIT"
 systemctl daemon-reload
 systemctl restart surrealdb
 exit 1

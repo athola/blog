@@ -123,7 +123,7 @@ If the droplet did not move, the new application stops at its start, because it
 cannot apply the migrations to 2.x. Read the journal on the droplet, and deploy
 again once it has moved.
 
-To go back, pause the timer, copy `/var/lib/surrealdb/surrealdb-2.x.y.service`
+To go back, pause the timer, copy `/var/lib/update-surrealdb/surrealdb-2.x.y.service`
 to `/etc/systemd/system/surrealdb.service`, run `systemctl daemon-reload` and
 `systemctl restart surrealdb`, and roll the application back in App Platform.
 

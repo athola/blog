@@ -18,11 +18,16 @@ fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# For curl. Everybody can read the arguments of a program, so not as one.
+login() {
+    LOGIN_TEXT="$SURREAL_ROOT_USER:$SURREAL_ROOT_PASS" jq -rn '"user = " + (env.LOGIN_TEXT | tojson)'
+}
+
 # Usage: run_sql [curl options]. Fails and prints the errors if a statement fails.
 run_sql() {
     local response
     response=$(curl -sS --fail-with-body --max-time 60 \
-        -u "$SURREAL_ROOT_USER:$SURREAL_ROOT_PASS" \
+        -K <(login) \
         -H 'Accept: application/json' "$@" "$SURREAL_ADDRESS/sql") || {
         echo "$response" >&2
         return 1

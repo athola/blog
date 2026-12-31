@@ -5,16 +5,20 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-UBUNTU=ubuntu:22.04
 
 if [ "${1:-}" != inside ]; then
-    exec docker run --rm -i -v "$PWD:/repo:ro" "$UBUNTU" bash /repo/scripts/test_update_database_server.sh inside
+    # Docker keeps this image, so only the first run waits for the packages.
+    docker build -q -t blog-database-server-test - >/dev/null <<'DOCKERFILE'
+FROM ubuntu:22.04
+RUN apt="apt-get -qq -o Acquire::Retries=5 -o Acquire::http::Timeout=15"; \
+    $apt update && $apt install -y curl ca-certificates iproute2 jq
+DOCKERFILE
+    # SYS_PTRACE lets root see which process has a port, as it can on a server
+    exec docker run --rm --cap-add SYS_PTRACE -v "$PWD:/repo:ro" blog-database-server-test \
+        bash /repo/scripts/test_update_database_server.sh inside
 fi
 
 cd /
-apt-get update -qq
-apt-get install -y -qq curl ca-certificates jq >/dev/null 2>&1
-
 mkdir -p /served/master/scripts /archive /etc/surrealdb /var/lib/surrealdb /usr/local/sbin
 cp /repo/scripts/install_surrealdb.sh /served/master/scripts/
 tar -czf /archive/master --transform 's,^,blog-master/,' -C /repo migrations scripts
@@ -116,7 +120,7 @@ wait_for 2.6.5
 cmp "$unit" /tmp/unit
 [ "$(sql "$posts")" = "$before" ]
 if update run; then exit 1; fi # it does not try the same version again
-rm "/var/lib/surrealdb/failed-$new"
+rm "/var/lib/update-surrealdb/failed-$new"
 
 echo "--- the update keeps the data"
 update run
